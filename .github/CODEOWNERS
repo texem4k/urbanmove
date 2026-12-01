@@ -1,0 +1,51 @@
+# Sustituir los marcadores por los usuarios de GitHub de cada persona.
+
+# Esto asigna directorios a X persona, útil si usamos sólo la rama MAIN
+# Evita los merges de cosas que se hayan tocado de otra persona sin querer. Hasta que acepte el cambio 
+# A: identidad, perfiles, reservas, viajes, notificaciones, app de usuario
+# B: zonas, inventario, adquisiciones, disponibilidad, telemetría, incidencias, infra, seed
+# C: mantenimiento, reubicación, historial, shared, observabilidad, DLQ (Texe)
+# D: analytics, lake, datamarts, simulador, dashboard
+
+*                               @OWNER_C
+/shared/                        @OWNER_C
+/shared/urbanmove_shared/pseudonym.py @OWNER_A
+
+/services/identity/             @OWNER_A
+/services/profiles/             @OWNER_A
+/services/reservations/         @OWNER_A
+/services/rides/                @OWNER_A
+/services/notifications/        @OWNER_A
+/lambdas/reservation_expiration/ @OWNER_A
+/apps/user_app/                 @OWNER_A
+/tools/locust/                  @OWNER_A
+
+/services/zones/                @OWNER_B
+/services/inventory/            @OWNER_B
+/services/acquisitions/         @OWNER_B
+/services/availability/         @OWNER_B
+/services/telemetry/            @OWNER_B
+/services/incidents/            @OWNER_B
+/infra/                         @OWNER_B
+/tools/seed/                    @OWNER_B
+
+/services/maintenance/          @OWNER_C
+/services/relocation/           @OWNER_C
+/services/history/              @OWNER_C
+/lambdas/outbox_relay/          @OWNER_C
+/lambdas/maintenance_detector/  @OWNER_C
+/lambdas/platform_monitor/      @OWNER_C
+/apps/maintenance_app/          @OWNER_C
+/infra/observability/           @OWNER_C
+/tools/dlq_reprocess/           @OWNER_C
+/docs/adr/ @OWNER_C
+/docs/c4/ @OWNER_C
+/docs/sequences/ @OWNER_C
+/docs/failure_scenarios/        @OWNER_C
+
+/services/analytics/            @OWNER_D
+/lambdas/lake_ingest/           @OWNER_D
+/lambdas/datamarts_builder/     @OWNER_D
+/lambdas/relocation_engine/     @OWNER_D
+/apps/ops_dashboard/            @OWNER_D
+/tools/simulator/               @OWNER_D

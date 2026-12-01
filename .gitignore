@@ -221,3 +221,18 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+*.tfvars
+.terraform.lock.hcl.bak
+
+# UrbanMove
+.env.*
+!.env.example
+*.duckdb
+lake_local/
+node_modules/
