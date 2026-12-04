@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol, runtime_checkable
+from typing import BinaryIO, Protocol, runtime_checkable
 
 from urbanmove_shared.envelope import Envelope
 
@@ -54,10 +54,21 @@ class ObjectStore(Protocol):
 
 
 @runtime_checkable
+class StreamingObjectStore(ObjectStore, Protocol):
+    """ObjectStore que además permite leer sin cargar el objeto entero en memoria."""
+
+    def open_stream(self, key: str) -> BinaryIO:
+        """Lectura secuencial. Quien lo reciba debe cerrarlo."""
+        ...
+
+    def open_seekable(self, key: str) -> BinaryIO:
+        """Lectura con seek (p. ej. Parquet). Quien lo reciba debe cerrarlo."""
+        ...
+
+
+@runtime_checkable
 class MetricsSink(Protocol):
-    def emit(
-        self, name: str, value: float, unit: str = "Count", dimensions: dict[str, str] | None = None
-    ) -> None: ...
+    def emit(self, name: str, value: float, unit: str = "Count", dimensions: dict[str, str] | None = None) -> None: ...
 
 
 @runtime_checkable

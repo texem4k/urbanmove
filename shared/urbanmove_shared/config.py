@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 NIVELES_LOG = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+BACKENDS = ("memory", "aws")
 _VERDADERO = {"1", "true", "yes", "si", "sí", "on"}
 _FALSO = {"0", "false", "no", "off"}
 
@@ -62,6 +63,8 @@ class Settings:
     aws_profile: str | None   # None en Lambda/Fargate (usan el rol);
     log_level: str
     resource_prefix: str      # p. ej. "um-texe-": evita choques entre las 4 cuentas
+    backend: str = "memory"   # memory | aws (memory: tests y desarrollo sin AWS)
+    data_bucket: str | None = None  # bucket S3 del datalake (solo backend aws)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -69,6 +72,9 @@ class Settings:
         nivel = env_str(env, "LOG_LEVEL", "INFO").upper()
         if nivel not in NIVELES_LOG:
             raise ConfigError(f"LOG_LEVEL debe ser uno de {NIVELES_LOG}")
+        backend = env_str(env, "BACKEND", "memory").lower()
+        if backend not in BACKENDS:
+            raise ConfigError(f"BACKEND debe ser uno de {BACKENDS}")
         return cls(
             service_name=env_str(env, "SERVICE_NAME", "unknown"),
             environment=env_str(env, "ENVIRONMENT", "local"),
@@ -76,4 +82,6 @@ class Settings:
             aws_profile=(env.get("AWS_PROFILE") or "").strip() or None,  # "" en .env.example -> None
             log_level=nivel,
             resource_prefix=env_str(env, "RESOURCE_PREFIX", "um-"),
+            backend=backend,
+            data_bucket=(env.get("DATA_BUCKET") or "").strip() or None,
         )
