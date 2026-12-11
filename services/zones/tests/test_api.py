@@ -96,14 +96,22 @@ class TestListar(ApiTestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual({z["id"] for z in r.json()}, {str(activa.id), str(inactiva.id)})
 
-    def test_only_active_filtra(self):
+    def test_only_active_true_devuelve_solo_activas(self):
         activa = self._guardar("Activa")
         self._guardar("Inactiva", active=False)
         for url in ["/zones?only_active=true", "/zones?only_active=1"]:
             with self.subTest(url=url):
                 r = self.client.get(url)
                 self.assertEqual([z["id"] for z in r.json()], [str(activa.id)])
-        self.assertEqual(len(self.client.get("/zones?only_active=false").json()), 2)
+
+    def test_only_active_false_devuelve_solo_inactivas(self):
+        self._guardar("Activa")
+        inactiva = self._guardar("Inactiva", active=False)
+        for url in ["/zones?only_active=false", "/zones?only_active=0"]:
+            with self.subTest(url=url):
+                r = self.client.get(url)
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual([z["id"] for z in r.json()], [str(inactiva.id)])
 
     def test_only_active_no_booleano_da_422(self):
         self.assertEqual(self.client.get("/zones?only_active=quizas").status_code, 422)
