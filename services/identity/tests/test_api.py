@@ -1,0 +1,62 @@
+"""Tests de la API y del arranque."""
+import uuid
+
+import pytest
+from fastapi.testclient import TestClient
+
+from services.identity.main import build_app
+
+CREDENCIALES = {"email": "ana@example.com", "password": "una-clave-larga"}
+
+
+def test_registro_login_y_refresh(client):
+    alta = client.post("/auth/register", json=CREDENCIALES)
+    assert alta.status_code == 201
+    assert alta.json().keys() == {"user_ref", "role"} and alta.json()["role"] == "user"
+
+    login = client.post("/auth/login", json=CREDENCIALES)
+    assert login.status_code == 200 and login.json()["token_type"] == "bearer"
+
+    refresh = client.post("/auth/refresh", json={"refresh_token": login.json()["refresh_token"]})
+    assert refresh.status_code == 200 and refresh.json()["access_token"]
+
+
+def test_codigos_de_error(client):
+    client.post("/auth/register", json=CREDENCIALES)
+    assert client.post("/auth/register", json=CREDENCIALES).status_code == 409
+    assert client.post("/auth/login", json=CREDENCIALES | {"password": "otra"}).status_code == 401
+    assert client.post("/auth/refresh", json={"refresh_token": "basura"}).status_code == 401
+    assert client.post("/auth/register", json=CREDENCIALES | {"email": "mal"}).status_code == 422
+
+
+def test_nadie_puede_asignarse_un_rol(client, ctx):
+    assert client.post("/auth/register", json=CREDENCIALES | {"role": "admin"}).status_code == 422
+    assert ctx.bus.published == []
+
+
+def test_el_error_de_validacion_no_repite_la_contrasena(client):
+    r = client.post("/auth/register", json={"password": "super-secreta-123"})
+    assert r.status_code == 422 and "super-secreta-123" not in r.text
+
+
+def test_el_correlation_id_llega_al_evento(client, ctx):
+    cid = str(uuid.uuid4())
+    r = client.post("/auth/register", json=CREDENCIALES, headers={"X-Correlation-ID": cid})
+    assert r.headers["X-Correlation-ID"] == cid == ctx.bus.published[0][1].correlation_id
+
+
+def test_correlation_id_invalido_se_sustituye(client):
+    r = client.get("/health", headers={"X-Correlation-ID": "no-es-uuid"})
+    assert r.status_code == 200
+    uuid.UUID(r.headers["X-Correlation-ID"])
+
+
+def test_arranque_en_memoria():
+    app = TestClient(build_app({}))
+    assert app.get("/health").json() == {"status": "ok"}
+    assert app.post("/auth/register", json=CREDENCIALES).status_code == 201
+
+
+def test_arranque_aws_falla_claro():
+    with pytest.raises(NotImplementedError):
+        build_app({"BACKEND": "aws"})

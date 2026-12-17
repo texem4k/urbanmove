@@ -236,3 +236,8 @@ crash.log
 *.duckdb
 lake_local/
 node_modules/
+
+# Local files
+local/
+CLAUDE.local.md
+.idea/
