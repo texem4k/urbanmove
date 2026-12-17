@@ -47,5 +47,6 @@ class InMemoryAccountRepository:
 
     def save_deactivated(self, account: Account) -> None:
         with self._lock:
-            self._refs_by_email = {h: ref for h, ref in self._refs_by_email.items() if ref != account.user_ref}
+            self._refs_by_email = {email_hash: ref for email_hash, ref in self._refs_by_email.items()
+                                   if ref != account.user_ref}
             self._accounts[account.user_ref] = account

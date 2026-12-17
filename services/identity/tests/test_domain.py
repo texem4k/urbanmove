@@ -50,7 +50,7 @@ def test_altas_simultaneas_solo_una_gana(ctx):
             return None
 
     with ThreadPoolExecutor(8) as hilos:
-        creadas = [c for c in hilos.map(alta, range(8)) if c]
+        creadas = [cuenta for cuenta in hilos.map(alta, range(8)) if cuenta]
     assert len(creadas) == len(ctx.bus.published) == 1
 
 

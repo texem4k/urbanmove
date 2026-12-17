@@ -47,20 +47,20 @@ def test_nadie_puede_asignarse_un_rol(client, ctx):
 
 
 def test_el_error_de_validacion_no_repite_la_contrasena(client):
-    r = client.post("/auth/register", json={"password": "super-secreta-123"})
-    assert r.status_code == 422 and "super-secreta-123" not in r.text
+    respuesta = client.post("/auth/register", json={"password": "super-secreta-123"})
+    assert respuesta.status_code == 422 and "super-secreta-123" not in respuesta.text
 
 
 def test_el_correlation_id_llega_al_evento(client, ctx):
     cid = str(uuid.uuid4())
-    r = client.post("/auth/register", json=CREDENCIALES, headers={"X-Correlation-ID": cid})
-    assert r.headers["X-Correlation-ID"] == cid == ctx.bus.published[0][1].correlation_id
+    respuesta = client.post("/auth/register", json=CREDENCIALES, headers={"X-Correlation-ID": cid})
+    assert respuesta.headers["X-Correlation-ID"] == cid == ctx.bus.published[0][1].correlation_id
 
 
 def test_correlation_id_invalido_se_sustituye(client):
-    r = client.get("/health", headers={"X-Correlation-ID": "no-es-uuid"})
-    assert r.status_code == 200
-    uuid.UUID(r.headers["X-Correlation-ID"])
+    respuesta = client.get("/health", headers={"X-Correlation-ID": "no-es-uuid"})
+    assert respuesta.status_code == 200
+    uuid.UUID(respuesta.headers["X-Correlation-ID"])
 
 
 def test_arranque_en_memoria():

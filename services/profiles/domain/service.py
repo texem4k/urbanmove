@@ -99,4 +99,5 @@ def _validar(personal: PersonalData) -> PersonalData:
 
 
 def _campos_cambiados(antes: PersonalData | None, despues: PersonalData) -> list[str]:
-    return [c.name for c in fields(PersonalData) if getattr(antes, c.name, None) != getattr(despues, c.name)]
+    return [campo.name for campo in fields(PersonalData)
+            if getattr(antes, campo.name, None) != getattr(despues, campo.name)]

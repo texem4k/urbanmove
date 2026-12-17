@@ -19,4 +19,4 @@ def test_un_evento_malo_no_se_confirma_ni_bloquea_al_resto(ctx):
 
     assert process_batch(ctx.bus, ctx.service) == 1
     ctx.bus.redeliver_unacked()
-    assert [d.envelope.event_id for d in ctx.bus.poll()] == [malo.event_id]
+    assert [delivery.envelope.event_id for delivery in ctx.bus.poll()] == [malo.event_id]

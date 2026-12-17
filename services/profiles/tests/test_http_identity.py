@@ -20,12 +20,13 @@ def _cliente(handler):
 def test_peticion_que_recibe_identidad():
     recibidas = []
     correlation_id = set_correlation_id()
-    _cliente(lambda r: recibidas.append(r) or httpx.Response(204)).change(ANA, "a@example.com", "mi-clave")
-    [r] = recibidas
-    assert (r.method, str(r.url)) == ("PUT", "http://identity/auth/email")
-    assert r.headers["Authorization"] == "Bearer el-token"
-    assert r.headers["X-Correlation-ID"] == correlation_id
-    assert json.loads(r.content) == {"email": "a@example.com", "current_password": "mi-clave"}
+    cliente = _cliente(lambda peticion: recibidas.append(peticion) or httpx.Response(204))
+    cliente.change(ANA, "a@example.com", "mi-clave")
+    [peticion] = recibidas
+    assert (peticion.method, str(peticion.url)) == ("PUT", "http://identity/auth/email")
+    assert peticion.headers["Authorization"] == "Bearer el-token"
+    assert peticion.headers["X-Correlation-ID"] == correlation_id
+    assert json.loads(peticion.content) == {"email": "a@example.com", "current_password": "mi-clave"}
 
 
 @pytest.mark.parametrize("estado, error", [
@@ -34,7 +35,7 @@ def test_peticion_que_recibe_identidad():
 ])
 def test_traduce_los_errores(estado, error):
     with pytest.raises(error):
-        _cliente(lambda r: httpx.Response(estado)).change(ANA, "a@example.com", None)
+        _cliente(lambda _: httpx.Response(estado)).change(ANA, "a@example.com", None)
 
 
 @pytest.mark.parametrize("fallo", [httpx.ConnectError, httpx.ReadTimeout])

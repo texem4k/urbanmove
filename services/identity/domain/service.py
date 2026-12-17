@@ -57,17 +57,12 @@ class IdentityService:
 
     def refresh(self, refresh_token: str) -> tuple[str, int]:
         """Solo renueva el access token: la sesión termina cuando caduca el refresh original."""
-        account = self._accounts.find_by_user_ref(self._tokens.verify_refresh(refresh_token))
-        if account is None or not account.active:
-            raise InvalidToken("token no válido")
-        return self._tokens.issue_access(account)
+        return self._tokens.issue_access(self._cuenta_activa(self._tokens.verify_refresh(refresh_token)))
 
     def change_email(self, access_token: str, email: str, current_password: str | None) -> None:
         """Cambia el correo del login. Si ya es ese, no hace nada ni pide contraseña:
         así Perfiles puede repetir la petición si se quedó a medias."""
-        account = self._accounts.find_by_user_ref(self._tokens.verify_access(access_token))
-        if account is None or not account.active:
-            raise InvalidToken("token no válido")
+        account = self._cuenta_activa(self._tokens.verify_access(access_token))
         nuevo = self._email_hash(_correo_valido(email))
         if nuevo == account.email_hash:
             return
@@ -83,6 +78,12 @@ class IdentityService:
             raise AccountNotFound("no existe la cuenta que se quiere dar de baja")
         if account.active:
             self._accounts.save_deactivated(account.deactivated())
+
+    def _cuenta_activa(self, ref: str) -> Account:
+        account = self._accounts.find_by_user_ref(ref)
+        if account is None or not account.active:
+            raise InvalidToken("token no válido")
+        return account
 
     def _email_hash(self, email: str) -> str:
         return pseudonymize(email, self._key, "email")
