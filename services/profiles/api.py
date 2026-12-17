@@ -1,39 +1,63 @@
 """API HTTP de Perfiles: traduce HTTP <-> dominio."""
 from __future__ import annotations
 
-import uuid
 from datetime import datetime
+from http import HTTPStatus
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from starlette.exceptions import HTTPException
 
 from services.profiles.domain.errors import (ConcurrentUpdate, EmailUnavailable, Forbidden,
                                              IdentityUnavailable, InvalidProfile, NotAuthenticated,
-                                             ProfileDeactivated, ProfileError, ProfileNotFound, WrongPassword)
+                                             ProfileDeactivated, ProfileError, ProfileNotFound,
+                                             RecentLoginRequired, TooManyEmailChanges, WrongPassword)
 from services.profiles.domain.model import Actor, PersonalData, Profile
 from services.profiles.domain.service import ProfileService
+from services.profiles.middleware import CORRELATION_HEADER, BodyLimit, CorrelationId
 from services.profiles.ports import TokenVerifier
-from urbanmove_shared.logging import get_logger, set_correlation_id
+from urbanmove_shared.logging import get_correlation_id, get_logger
 
-CORRELATION_HEADER = "X-Correlation-ID"
 _ESTADOS = {InvalidProfile: 422, ProfileNotFound: 404, ProfileDeactivated: 410, ConcurrentUpdate: 409,
             EmailUnavailable: 409, NotAuthenticated: 401, Forbidden: 403, WrongPassword: 403,
-            IdentityUnavailable: 503}
+            RecentLoginRequired: 403, TooManyEmailChanges: 429, IdentityUnavailable: 503}
 logger = get_logger(__name__)
+
+
+def _codificable(texto: str) -> str:
+    """JSON admite medio carácter suelto ("\\ud800"), que no se puede guardar ni devolver en UTF-8."""
+    try:
+        texto.encode()
+    except UnicodeEncodeError:
+        raise ValueError("contiene caracteres no válidos") from None
+    return texto
+
+
+Texto = Annotated[str, AfterValidator(_codificable)]
 
 
 class ProfileUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    full_name: str = Field(repr=False)
-    email: str = Field(repr=False)
-    phone: str | None = Field(default=None, repr=False)
-    current_password: str | None = Field(
+    full_name: Texto = Field(repr=False)
+    email: Texto = Field(repr=False)
+    phone: Texto | None = Field(default=None, repr=False)
+    current_password: Texto | None = Field(
         default=None, repr=False, description="Solo hace falta si el correo no es el del login.")
+
+
+class ErrorResponse(BaseModel):
+    detail: str | list[dict]
+    code: str
+
+
+def _errores(*estados: int) -> dict[int | str, dict]:
+    """Para la documentación de la API: todos los errores tienen la misma forma."""
+    return {estado: {"model": ErrorResponse} for estado in (*estados, 422)}
 
 
 class ProfileResponse(BaseModel):
@@ -74,50 +98,68 @@ ActorActual = Annotated[Actor, Depends(autenticar)]
 def create_app(service: ProfileService, tokens: TokenVerifier) -> FastAPI:
     app = FastAPI(title="UrbanMove - Perfiles", version="1.0.0")
     app.state.tokens = tokens
-
-    @app.middleware("http")
-    async def correlacion(request: Request, call_next):
-        correlation_id = set_correlation_id(_uuid_o_nada(request.headers.get(CORRELATION_HEADER)))
-        response = await call_next(request)
-        response.headers[CORRELATION_HEADER] = correlation_id
-        return response
+    app.add_middleware(BodyLimit)
+    app.add_middleware(CorrelationId)  # el último añadido es el más externo
 
     @app.exception_handler(ProfileError)
     async def error_de_dominio(_: Request, exc: ProfileError) -> JSONResponse:
         estado = _ESTADOS.get(type(exc), 400)
         cabeceras = {"WWW-Authenticate": "Bearer"} if estado == 401 else None
-        return JSONResponse({"detail": str(exc)}, status_code=estado, headers=cabeceras)
+        return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=estado, headers=cabeceras)
 
     @app.exception_handler(RequestValidationError)
     async def peticion_invalida(_: Request, exc: RequestValidationError) -> JSONResponse:
-        # La respuesta por defecto de FastAPI repite lo recibido, datos personales incluidos.
-        errores = [{"loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()]
-        return JSONResponse({"detail": errores}, status_code=422)
+        return JSONResponse({"detail": _sin_lo_recibido(exc), "code": "invalid_request"}, status_code=422)
+
+    @app.exception_handler(HTTPException)
+    async def error_http(_: Request, exc: HTTPException) -> JSONResponse:
+        """Los que genera el propio framework, como una ruta que no existe."""
+        code = HTTPStatus(exc.status_code).name.lower()  # p. ej. "not_found"
+        return JSONResponse({"detail": exc.detail, "code": code}, status_code=exc.status_code, headers=exc.headers)
+
+    @app.exception_handler(Exception)
+    async def error_inesperado(_: Request, exc: Exception) -> JSONResponse:
+        # Starlette lo atiende por fuera de los middleware, así que la cabecera hay que ponerla aquí.
+        # Después relanza la excepción, que queda en los logs.
+        return JSONResponse({"detail": "error interno", "code": "internal_error"}, status_code=500,
+                            headers={CORRELATION_HEADER: get_correlation_id() or ""})
 
     @app.get("/health")
-    def health() -> dict[str, str]:
+    async def health() -> dict[str, str]:
+        # `async`: así no espera un hilo libre detrás de las demás peticiones.
         return {"status": "ok"}
 
-    @app.get("/profiles/{user_ref}")
+    @app.get("/profiles/{user_ref}", responses=_errores(401, 403, 404, 410))
     def get_profile(user_ref: str, actor: ActorActual) -> ProfileResponse:
+        """Pueden leerlo el propio usuario y `admin`."""
         return ProfileResponse.de(service.get(actor, user_ref))
 
-    @app.put("/profiles/{user_ref}")
+    @app.put("/profiles/{user_ref}", responses=_errores(401, 403, 409, 410, 429, 503))
     def put_profile(user_ref: str, body: ProfileUpdate, actor: ActorActual) -> ProfileResponse:
+        """Sustituye el perfil completo. Solo puede hacerlo el propio usuario.
+
+        Cambiar el correo cambia también el del login, unos segundos después.
+        """
         personal = PersonalData(full_name=body.full_name, email=body.email, phone=body.phone)
         return ProfileResponse.de(service.update(actor, user_ref, personal, body.current_password))
 
-    @app.delete("/profiles/{user_ref}", status_code=204)
+    @app.delete("/profiles/{user_ref}", status_code=204, responses=_errores(401, 403, 404, 409))
     def delete_profile(user_ref: str, actor: ActorActual) -> None:
+        """Marca el perfil como dado de baja. Pueden hacerlo el propio usuario y `admin`.
+
+        Exige haber iniciado sesión hace menos de 5 minutos; renovar el token no cuenta.
+        """
         service.deactivate(actor, user_ref)
         logger.info("perfil dado de baja", extra={"user_ref": user_ref, "actor_role": actor.role})
 
     return app
 
 
-def _uuid_o_nada(valor: str | None) -> str | None:
-    """El envelope exige un UUID: un id de correlación inválido se sustituye por uno nuevo."""
-    try:
-        return str(uuid.UUID(valor)) if valor else None
-    except ValueError:
-        return None
+def _sin_lo_recibido(exc: RequestValidationError) -> list[dict]:
+    """La respuesta por defecto de FastAPI repite lo recibido, datos personales incluidos."""
+    errores = []
+    for error in exc.errors():
+        # En un campo desconocido, hasta el nombre lo ha escrito el cliente.
+        donde = error["loc"][:-1] if error["type"] == "extra_forbidden" else error["loc"]
+        errores.append({"loc": list(donde), "msg": error["msg"]})
+    return errores

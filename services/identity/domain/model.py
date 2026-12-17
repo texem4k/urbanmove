@@ -13,6 +13,24 @@ class Role(str, Enum):
 
 
 @dataclass(frozen=True)
+class Session:
+    """Lo que dice un refresh token válido."""
+    user_ref: str
+    auth_time: datetime  # cuándo se introdujo la contraseña; renovar el token no lo cambia
+
+
+@dataclass(frozen=True)
+class EmailChange:
+    """Correo reservado para la cuenta, que aún no sirve para entrar.
+
+    Se activa cuando llega el evento que confirma que Perfiles lo guardó.
+    """
+    change_id: str
+    email_hash: str = field(repr=False)
+    profile_version: int  # versión del perfil que se estaba editando: ordena los cambios
+
+
+@dataclass(frozen=True)
 class Account:
     """Una cuenta. Los datos personales están en Perfiles: aquí el correo es solo un HMAC.
 
@@ -21,14 +39,51 @@ class Account:
     user_ref: str
     role: Role
     created_at: datetime
-    user_id: str | None = field(repr=False)
-    email_hash: str | None = field(repr=False)
-    password_hash: str | None = field(repr=False)
+    user_id: str = field(repr=False)
+    email_hash: str = field(repr=False)
+    password_hash: str = field(repr=False)
     active: bool = True
+    email_changes: tuple[EmailChange, ...] = ()
+    confirmed_profile_version: int = -1  # la del último cambio de correo activado
+    deactivated_at: datetime | None = None
+    version: int = 0  # 0 = aún sin guardar; el repositorio la sube en cada escritura
 
-    def deactivated(self) -> "Account":
-        """Baja lógica: queda la fila, pero ya no hay forma de saber de quién era el seudónimo."""
-        return replace(self, active=False, user_id=None, email_hash=None, password_hash=None)
+    @property
+    def email_hashes(self) -> frozenset[str]:
+        """Correos que ninguna otra cuenta puede usar: el del login y los reservados.
+
+        Una cuenta de baja conserva sus datos, pero ya no ocupa ninguno: la persona puede volver
+        a registrarse, y será una cuenta nueva.
+        """
+        if not self.active:
+            return frozenset()
+        return frozenset({self.email_hash} | {change.email_hash for change in self.email_changes})
+
+    def with_email_reserved(self, change: EmailChange) -> "Account":
+        otros = tuple(otro for otro in self.email_changes if otro.change_id != change.change_id)
+        return replace(self, email_changes=(*otros, change))
+
+    def with_email_activated(self, change_id: str) -> "Account":
+        """Aplica un cambio reservado. Si no está (repetido o superado por otro), no hace nada.
+
+        Perfiles solo puede guardar una vez sobre cada versión. Por eso, al confirmarse un cambio,
+        los hechos sobre esa versión o una anterior ya no pueden confirmarse o han quedado viejos.
+        Así el resultado es el mismo aunque los eventos lleguen desordenados.
+        """
+        for change in self.email_changes:
+            if change.change_id == change_id:
+                vigentes = tuple(otro for otro in self.email_changes
+                                 if otro.profile_version > change.profile_version)
+                return replace(self, email_hash=change.email_hash, email_changes=vigentes,
+                               confirmed_profile_version=change.profile_version)
+        return self
+
+    def deactivated(self, ahora: datetime) -> "Account":
+        """Baja lógica: se marca, sin borrar ningún dato.
+
+        OJO: se aparta del plan (§8), que pide destruir la relación entre la persona y su seudónimo.
+        """
+        return replace(self, active=False, deactivated_at=ahora)
 
 
 @dataclass(frozen=True)

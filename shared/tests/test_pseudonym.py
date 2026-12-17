@@ -11,6 +11,11 @@ def test_es_estable_y_no_contiene_el_identificador():
     assert "ana-123" not in user_ref("ana-123", CLAVE)
 
 
+def test_valor_fijo():
+    """Si cambia, los seudónimos ya guardados dejarían de corresponder a su usuario."""
+    assert user_ref("ana-123", CLAVE) == "d6b6f1cf66975821b122923a3b08cf9bf773b00010a179c832aa1bf91e8f1ee9"
+
+
 def test_depende_del_identificador_de_la_clave_y_del_contexto():
     base = pseudonymize("x", CLAVE, "user")
     assert base != pseudonymize("y", CLAVE, "user")

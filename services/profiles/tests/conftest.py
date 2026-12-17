@@ -21,8 +21,8 @@ class FakeLoginEmail:
     def __init__(self):
         self.calls, self.error = [], None
 
-    def change(self, actor, email, current_password):
-        self.calls.append((actor.user_ref, email, current_password))
+    def reserve(self, actor, change_id, email, current_password, profile_version):
+        self.calls.append((change_id, email, current_password, profile_version))
         if self.error:
             raise self.error
 
@@ -47,6 +47,7 @@ def auth(ctx):
     """Cabecera con un token como los de Identidad; los argumentos permiten estropearlo."""
     def crear(user_ref="ana", role="user", key=CLAVE_JWT, **cambios):
         claims = {"sub": user_ref, "role": role, "type": "access", "iss": "urbanmove-identity",
+                  "auth_time": int(ctx.clock.now().timestamp()),
                   "exp": ctx.clock.now() + timedelta(minutes=15)} | cambios
         return {"Authorization": f"Bearer {jwt.encode(claims, key, algorithm='HS256')}"}
     return crear

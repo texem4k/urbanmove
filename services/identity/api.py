@@ -2,25 +2,40 @@
 from __future__ import annotations
 
 import uuid
+from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from starlette.exceptions import HTTPException
 
 from services.identity.domain.errors import (ConcurrentUpdate, EmailAlreadyRegistered, IdentityError,
-                                             InvalidCredentials, InvalidRegistration, InvalidToken,
-                                             WrongPassword)
+                                             InvalidCredentials, InvalidEmail, InvalidPassword, InvalidToken,
+                                             TooManyEmailChanges, WrongPassword)
 from services.identity.domain.model import Role
 from services.identity.domain.service import IdentityService
-from urbanmove_shared.logging import get_logger, set_correlation_id
+from services.identity.middleware import CORRELATION_HEADER, BodyLimit, CorrelationId
+from services.identity.ports import TokenService
+from urbanmove_shared.logging import get_correlation_id, get_logger
 
-CORRELATION_HEADER = "X-Correlation-ID"
-_ESTADOS = {InvalidRegistration: 422, EmailAlreadyRegistered: 409, ConcurrentUpdate: 409,
-            InvalidCredentials: 401, InvalidToken: 401, WrongPassword: 403}
+_ESTADOS = {InvalidEmail: 422, InvalidPassword: 422, EmailAlreadyRegistered: 409, ConcurrentUpdate: 409,
+            TooManyEmailChanges: 429, InvalidCredentials: 401, InvalidToken: 401, WrongPassword: 403}
 logger = get_logger(__name__)
+
+
+def _codificable(texto: str) -> str:
+    """JSON admite medio carácter suelto ("\\ud800"), que no se puede guardar ni devolver en UTF-8."""
+    try:
+        texto.encode()
+    except UnicodeEncodeError:
+        raise ValueError("contiene caracteres no válidos") from None
+    return texto
+
+
+Texto = Annotated[str, AfterValidator(_codificable)]
 
 
 class _Peticion(BaseModel):
@@ -28,17 +43,28 @@ class _Peticion(BaseModel):
 
 
 class Credentials(_Peticion):
-    email: str = Field(repr=False)
-    password: str = Field(repr=False)
+    email: Texto = Field(repr=False)
+    password: Texto = Field(repr=False)
 
 
 class RefreshRequest(_Peticion):
-    refresh_token: str = Field(repr=False)
+    refresh_token: Texto = Field(repr=False)
 
 
-class EmailChange(_Peticion):
-    email: str = Field(repr=False)
-    current_password: str | None = Field(default=None, repr=False)
+class EmailChangeRequest(_Peticion):
+    email: Texto = Field(repr=False)
+    current_password: Texto | None = Field(default=None, repr=False)
+    profile_version: int = Field(ge=0, lt=2**53)
+
+
+class ErrorResponse(BaseModel):
+    detail: str | list[dict]
+    code: str
+
+
+def _errores(*estados: int) -> dict[int | str, dict]:
+    """Para la documentación de la API: todos los errores tienen la misma forma."""
+    return {estado: {"model": ErrorResponse} for estado in (*estados, 422)}
 
 
 class RegisteredUser(BaseModel):
@@ -68,58 +94,81 @@ def token_de_acceso(
 TokenDeAcceso = Annotated[str, Depends(token_de_acceso)]
 
 
-def create_app(service: IdentityService) -> FastAPI:
-    app = FastAPI(title="UrbanMove - Identidad", version="1.0.0")
 
-    @app.middleware("http")
-    async def correlacion(request: Request, call_next):
-        correlation_id = set_correlation_id(_uuid_o_nada(request.headers.get(CORRELATION_HEADER)))
-        response = await call_next(request)
-        response.headers[CORRELATION_HEADER] = correlation_id
-        return response
+def solo_perfiles(request: Request, x_service_token: Annotated[str, Header()] = "") -> None:
+    """La reserva de correo se fía de la versión del perfil que recibe, así que no puede enviarla un usuario."""
+    request.app.state.tokens.verify_service(x_service_token)
+
+
+def create_app(service: IdentityService, tokens: TokenService) -> FastAPI:
+    app = FastAPI(title="UrbanMove - Identidad", version="1.0.0")
+    app.state.tokens = tokens
+    app.add_middleware(BodyLimit)
+    app.add_middleware(CorrelationId)  # el último añadido es el más externo
 
     @app.exception_handler(IdentityError)
     async def error_de_dominio(_: Request, exc: IdentityError) -> JSONResponse:
-        return JSONResponse({"detail": str(exc)}, status_code=_ESTADOS.get(type(exc), 400))
+        estado = _ESTADOS.get(type(exc), 400)
+        cabeceras = {"WWW-Authenticate": "Bearer"} if estado == 401 else None
+        return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=estado, headers=cabeceras)
 
     @app.exception_handler(RequestValidationError)
     async def peticion_invalida(_: Request, exc: RequestValidationError) -> JSONResponse:
-        # La respuesta por defecto de FastAPI repite lo recibido, contraseña incluida.
-        errores = [{"loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()]
-        return JSONResponse({"detail": errores}, status_code=422)
+        return JSONResponse({"detail": _sin_lo_recibido(exc), "code": "invalid_request"}, status_code=422)
+
+    @app.exception_handler(HTTPException)
+    async def error_http(_: Request, exc: HTTPException) -> JSONResponse:
+        """Los que genera el propio framework, como una ruta que no existe."""
+        code = HTTPStatus(exc.status_code).name.lower()  # p. ej. "not_found"
+        return JSONResponse({"detail": exc.detail, "code": code}, status_code=exc.status_code, headers=exc.headers)
+
+    @app.exception_handler(Exception)
+    async def error_inesperado(_: Request, exc: Exception) -> JSONResponse:
+        # Starlette lo atiende por fuera de los middleware, así que la cabecera hay que ponerla aquí.
+        # Después relanza la excepción, que queda en los logs.
+        return JSONResponse({"detail": "error interno", "code": "internal_error"}, status_code=500,
+                            headers={CORRELATION_HEADER: get_correlation_id() or ""})
 
     @app.get("/health")
-    def health() -> dict[str, str]:
+    async def health() -> dict[str, str]:
+        # `async`: así no espera un hilo libre detrás de los logins, que los ocupan calculando.
         return {"status": "ok"}
 
-    @app.post("/auth/register", status_code=201)
+    @app.post("/auth/register", status_code=201, responses=_errores(409))
     def register(body: Credentials) -> RegisteredUser:
+        """Crea una cuenta con rol `user`. Los datos personales se rellenan después en Perfiles."""
         account = service.register(body.email, body.password)
         logger.info("usuario registrado", extra={"user_ref": account.user_ref})
         return RegisteredUser(user_ref=account.user_ref, role=account.role)
 
-    @app.post("/auth/login")
+    @app.post("/auth/login", responses=_errores(401))
     def login(body: Credentials) -> TokensResponse:
+        """Devuelve un token de acceso, para los demás servicios, y otro de refresco, para renovarlo aquí."""
         tokens = service.login(body.email, body.password)
         return TokensResponse(access_token=tokens.access_token, refresh_token=tokens.refresh_token,
                               expires_in=tokens.expires_in)
 
-    @app.post("/auth/refresh")
+    @app.post("/auth/refresh", responses=_errores(401))
     def refresh(body: RefreshRequest) -> AccessTokenResponse:
+        """Renueva el token de acceso. El de refresco sigue siendo el mismo hasta que caduca."""
         access, expires_in = service.refresh(body.refresh_token)
         return AccessTokenResponse(access_token=access, expires_in=expires_in)
 
-    @app.put("/auth/email", status_code=204)
-    def change_email(body: EmailChange, token: TokenDeAcceso) -> None:
-        """Lo llama Perfiles al cambiar el correo, para que perfil y login no se separen."""
-        service.change_email(token, body.email, body.current_password)
+    @app.put("/auth/email-changes/{change_id}", status_code=204, dependencies=[Depends(solo_perfiles)],
+             responses=_errores(401, 403, 409, 429))
+    def reserve_email(change_id: uuid.UUID, body: EmailChangeRequest, token: TokenDeAcceso) -> None:
+        """Solo lo puede llamar Perfiles, antes de guardar un correo nuevo. El login no cambia hasta que
+        llega su evento `UserProfileUpdated` con este mismo `email_change_id`."""
+        service.reserve_email(token, str(change_id), body.email, body.current_password, body.profile_version)
 
     return app
 
 
-def _uuid_o_nada(valor: str | None) -> str | None:
-    """El envelope exige un UUID: un id de correlación inválido se sustituye por uno nuevo."""
-    try:
-        return str(uuid.UUID(valor)) if valor else None
-    except ValueError:
-        return None
+def _sin_lo_recibido(exc: RequestValidationError) -> list[dict]:
+    """La respuesta por defecto de FastAPI repite lo recibido, contraseña incluida."""
+    errores = []
+    for error in exc.errors():
+        # En un campo desconocido, hasta el nombre lo ha escrito el cliente.
+        donde = error["loc"][:-1] if error["type"] == "extra_forbidden" else error["loc"]
+        errores.append({"loc": list(donde), "msg": error["msg"]})
+    return errores

@@ -1,7 +1,7 @@
 """Seudónimos: HMAC-SHA256 de un identificador con una clave secreta (plan §8).
 
 Con la misma clave, el mismo identificador da siempre el mismo seudónimo; sin ella no se
-puede ni invertir ni comprobar a quién pertenece. La clave vive en el SecretStore.
+puede ni invertir ni comprobar a quién pertenece. La clave es un secreto: debe salir del SecretStore.
 Solo biblioteca estándar.
 """
 from __future__ import annotations

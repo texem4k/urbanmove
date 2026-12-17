@@ -1,14 +1,17 @@
 """Tests de los casos de uso, sin HTTP."""
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
 from services.profiles.domain.errors import (ConcurrentUpdate, EmailUnavailable, Forbidden, IdentityUnavailable,
-                                             InvalidProfile, ProfileDeactivated, ProfileNotFound)
+                                             InvalidProfile, ProfileDeactivated, ProfileNotFound, RecentLoginRequired)
 from services.profiles.domain.model import Actor, PersonalData
+from urbanmove_shared.adapters.memory.clock import FixedClock
 
-ANA = Actor("ana", "user")
-ADMIN = Actor("jefa", "admin")
+AHORA = FixedClock().now()
+ANA = Actor("ana", "user", AHORA)
+ADMIN = Actor("jefa", "admin", AHORA)
 DATOS = PersonalData("Ana Pérez", "ana@example.com", "+34600111222")
 
 
@@ -17,10 +20,11 @@ def test_actualizar_emite_los_campos_pero_no_los_valores(ctx):
     ctx.service.update(ANA, "ana", DATOS)
     [(topic, evento)] = ctx.bus.published
     assert (topic, evento.event_type, evento.source) == ("domain", "UserProfileUpdated", "profiles")
-    assert evento.data == {"user_ref": "ana", "updated_fields": ["full_name", "email", "phone"]}
+    assert evento.data.keys() == {"user_ref", "updated_fields", "email_change_id"}
+    assert evento.data["updated_fields"] == ["full_name", "email", "phone"]
 
     ctx.service.update(ANA, "ana", replace(DATOS, phone=None))
-    assert ctx.bus.published[-1][1].data["updated_fields"] == ["phone"]
+    assert ctx.bus.published[-1][1].data == {"user_ref": "ana", "updated_fields": ["phone"]}
 
 
 def test_actualizar_sin_cambios_no_emite(ctx):
@@ -37,25 +41,52 @@ def test_los_datos_pueden_llegar_antes_que_el_evento_de_alta(ctx):
 
 @pytest.mark.parametrize("cambio", [
     {"full_name": "  "}, {"full_name": "x" * 101}, {"email": "mal"}, {"phone": "no-es-telefono"}, {"phone": "123"},
+    {"phone": "---"}, {"full_name": "\u200b"}, {"full_name": "Ana\x00"},
+    {"phone": "600111222 ext 5"}, {"email": "a@example.com otra@example.com"}, {"email": "a\u200b@example.com"},
 ])
 def test_datos_invalidos(ctx, cambio):
     with pytest.raises(InvalidProfile):
         ctx.service.update(ANA, "ana", replace(DATOS, **cambio))
 
 
-def test_baja_anonimiza_y_es_definitiva(ctx):
+def test_la_baja_marca_el_perfil_sin_borrar_nada(ctx):
     ctx.service.update(ANA, "ana", DATOS)
+    antes = ctx.profiles.find("ana")
     ctx.service.deactivate(ANA, "ana")
+    despues = ctx.profiles.find("ana")
+    assert despues == replace(antes, active=False, deactivated_at=AHORA, version=antes.version + 1)
+    assert despues.personal == DATOS
+
     ctx.service.deactivate(ANA, "ana")
     assert [e.event_type for _, e in ctx.bus.published] == ["UserProfileUpdated", "UserDeactivated"]
     assert ctx.bus.published[-1][1].data == {"user_ref": "ana"}
 
-    # Ni un token aún vigente ni un UserRegistered repetido la deshacen.
+    # Los datos siguen guardados, pero ya nadie los ve ni los cambia.
+    for actor in (ANA, ADMIN):
+        with pytest.raises(ProfileDeactivated):
+            ctx.service.get(actor, "ana")
     with pytest.raises(ProfileDeactivated):
         ctx.service.update(ANA, "ana", DATOS)
-    ctx.service.create_empty("ana")
-    guardado = ctx.profiles.find("ana")
-    assert not guardado.active and guardado.personal is None
+    ctx.service.create_empty("ana")  # un UserRegistered repetido tampoco la deshace
+    assert ctx.profiles.find("ana") == despues
+
+
+def test_la_baja_exige_un_login_reciente(ctx):
+    ctx.service.update(ANA, "ana", DATOS)
+    ctx.clock.advance(timedelta(minutes=5, seconds=1))
+    for actor in (ANA, ADMIN):
+        with pytest.raises(RecentLoginRequired):
+            ctx.service.deactivate(actor, "ana")
+    assert ctx.profiles.find("ana").active
+    ctx.service.deactivate(replace(ANA, auth_time=ctx.clock.now() - timedelta(minutes=5)), "ana")
+    assert not ctx.profiles.find("ana").active
+
+
+def test_actualizar_cambia_la_fecha(ctx):
+    ctx.service.update(ANA, "ana", DATOS)
+    ctx.clock.advance(timedelta(hours=1))
+    profile = ctx.service.update(ANA, "ana", replace(DATOS, phone=None))
+    assert (profile.created_at, profile.updated_at) == (AHORA, AHORA + timedelta(hours=1))
 
 
 def test_una_edicion_simultanea_no_deshace_la_baja(ctx):
@@ -67,10 +98,14 @@ def test_una_edicion_simultanea_no_deshace_la_baja(ctx):
     assert not ctx.profiles.find("ana").active
 
 
-def test_cambiar_el_correo_cambia_antes_el_del_login(ctx):
+def test_el_correo_se_reserva_y_el_evento_lo_confirma(ctx):
     ctx.service.update(ANA, "ana", DATOS)
     ctx.service.update(ANA, "ana", replace(DATOS, email="nuevo@example.com"), "mi-clave")
-    assert ctx.login_email.calls == [("ana", "ana@example.com", None), ("ana", "nuevo@example.com", "mi-clave")]
+    assert [llamada[1:] for llamada in ctx.login_email.calls] == [
+        ("ana@example.com", None, 0), ("nuevo@example.com", "mi-clave", 1)]
+    confirmados = [evento.data["email_change_id"] for _, evento in ctx.bus.published]
+    assert confirmados == [llamada[0] for llamada in ctx.login_email.calls]
+    assert "example.com" not in "".join(evento.to_json() for _, evento in ctx.bus.published)
 
 
 @pytest.mark.parametrize("error", [EmailUnavailable, IdentityUnavailable])
@@ -86,7 +121,7 @@ def test_si_identidad_no_acepta_el_correo_no_se_guarda_nada(ctx, error):
 
 def test_permisos(ctx):
     ctx.service.update(ANA, "ana", DATOS)
-    for intruso in (Actor("eva", "user"), Actor("leo", "maintenance")):
+    for intruso in (Actor("eva", "user", AHORA), Actor("leo", "maintenance", AHORA)):
         with pytest.raises(Forbidden):
             ctx.service.get(intruso, "ana")
         with pytest.raises(Forbidden):
@@ -101,10 +136,36 @@ def test_perfil_inexistente(ctx):
     with pytest.raises(ProfileNotFound):
         ctx.service.get(ANA, "ana")
     with pytest.raises(ProfileNotFound):
-        ctx.service.deactivate(ANA, "ana")
+        ctx.service.deactivate(ADMIN, "ana")
+
+
+def test_el_usuario_puede_darse_de_baja_antes_de_que_llegue_el_alta(ctx):
+    ctx.service.deactivate(ANA, "ana")
+    ctx.service.create_empty("ana")
+    assert [evento.event_type for _, evento in ctx.bus.published] == ["UserDeactivated"]
+    assert not ctx.profiles.find("ana").active
+
+
+def test_la_baja_no_depende_de_ediciones_simultaneas(ctx, monkeypatch):
+    ctx.service.update(ANA, "ana", DATOS)
+    original = ctx.profiles.deactivate
+
+    def con_edicion_por_medio(*args):
+        ctx.profiles.save(ctx.profiles.find("ana").with_personal(DATOS, ctx.clock.now()))
+        original(*args)
+
+    monkeypatch.setattr(ctx.profiles, "deactivate", con_edicion_por_medio)
+    ctx.service.deactivate(ANA, "ana")
+    assert not ctx.profiles.find("ana").active
 
 
 def test_repr_no_muestra_datos_personales(ctx):
     profile = ctx.service.update(ANA, "ana", DATOS)
     for texto in (repr(profile), repr(DATOS)):
         assert "Pérez" not in texto and "example.com" not in texto and "600" not in texto
+
+
+def test_tildes_equivalentes_son_el_mismo_dato(ctx):
+    ctx.service.update(ANA, "ana", PersonalData("José", "josé@example.com"))
+    ctx.service.update(ANA, "ana", PersonalData("José", "JOSÉ@example.com"))
+    assert len(ctx.bus.published) == 1

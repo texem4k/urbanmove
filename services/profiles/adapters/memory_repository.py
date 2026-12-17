@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime
 from threading import Lock
 
 from services.profiles.domain.errors import ConcurrentUpdate
@@ -30,3 +31,11 @@ class InMemoryProfileRepository:
             self._profiles[profile.user_ref] = replace(profile, version=profile.version + 1)
         if event:
             self._publisher.publish(TOPIC_DOMAIN, event)
+
+    def deactivate(self, user_ref: str, ahora: datetime, event: Envelope) -> None:
+        with self._lock:
+            profile = self._profiles.get(user_ref) or Profile(user_ref, created_at=ahora, updated_at=ahora)
+            if not profile.active:
+                return
+            self._profiles[user_ref] = replace(profile.deactivated(ahora), version=profile.version + 1)
+        self._publisher.publish(TOPIC_DOMAIN, event)

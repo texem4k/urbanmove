@@ -1,4 +1,8 @@
-"""Eventos que consume Perfiles: traduce evento <-> dominio."""
+"""Eventos que consume Perfiles: traduce evento <-> dominio.
+
+OJO: todavía no lo arranca nadie. Falta el bucle que llame a `process_batch`, que se hará con el
+adaptador de SQS.
+"""
 from __future__ import annotations
 
 from services.profiles.domain.service import ProfileService

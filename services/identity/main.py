@@ -1,7 +1,10 @@
 """Arranque: lee la configuración y conecta los adaptadores.
 
 En local, desde la raíz del repo:
-    .venv/bin/python -m uvicorn --factory services.identity.main:build_app --reload
+    BACKEND=memory .venv/bin/python -m services.identity.main
+
+OJO: todavía no se leen eventos (ver consumer.py). Hasta entonces, una baja o un cambio de correo en
+Perfiles no cambia el login.
 """
 from __future__ import annotations
 
@@ -10,6 +13,7 @@ import secrets
 from collections.abc import Mapping
 from datetime import timedelta
 
+import uvicorn
 from fastapi import FastAPI
 
 from services.identity.adapters.jwt_tokens import JwtTokenService
@@ -23,6 +27,9 @@ from urbanmove_shared.logging import configure_logging
 
 def build_app(env: Mapping[str, str] | None = None) -> FastAPI:
     env = os.environ if env is None else env
+    # Obligatoria aquí, aunque Settings tenga valor por defecto: si se olvidara en un despliegue,
+    # el servicio parecería sano guardando las cuentas en memoria.
+    env_str(env, "BACKEND")
     settings = Settings.from_env({"SERVICE_NAME": "identity", **env})
     configure_logging(settings)
     if settings.backend != "memory":
@@ -37,4 +44,17 @@ def build_app(env: Mapping[str, str] | None = None) -> FastAPI:
         refresh_ttl=timedelta(seconds=env_int(env, "REFRESH_TOKEN_TTL_SECONDS", 7 * 24 * 3600)),
     )
     accounts = InMemoryAccountRepository(build_publisher(settings))
-    return create_app(IdentityService(accounts, tokens, clock, pseudonym_key=secrets.token_hex(32)))
+    return create_app(IdentityService(accounts, tokens, clock, pseudonym_key=secrets.token_hex(32)), tokens)
+
+
+def main() -> None:
+    uvicorn.run(
+        build_app(), host=env_str(os.environ, "HOST", "127.0.0.1"), port=env_int(os.environ, "PORT", 8000),
+        log_config=None,  # la de uvicorn instala sus propios logs, que no son JSON ni ocultan datos
+        timeout_graceful_shutdown=20,  # ECS mata la tarea 30 s después de pedirle que pare
+        timeout_keep_alive=75,  # más que los 60 s del balanceador: si no, reutilizaría conexiones ya cerradas
+    )
+
+
+if __name__ == "__main__":
+    main()

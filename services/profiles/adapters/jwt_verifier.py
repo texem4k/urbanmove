@@ -1,6 +1,8 @@
 """TokenVerifier: valida en local los access tokens que firma Identidad (plan §3.3)."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import jwt
 
 from services.profiles.domain.errors import NotAuthenticated
@@ -25,10 +27,12 @@ class JwtTokenVerifier:
             claims = jwt.decode(
                 token, self._key, algorithms=[ALGORITHM], issuer=ISSUER,
                 # La caducidad se comprueba abajo con nuestro reloj, para poder fijarlo en los tests.
-                options={"require": ["sub", "role", "exp", "iss"], "verify_exp": False, "verify_iat": False},
+                options={"require": ["sub", "role", "auth_time", "exp", "iss"],
+                         "verify_exp": False, "verify_iat": False},
             )
         except jwt.PyJWTError:
             raise NotAuthenticated("token no válido") from None
         if claims.get("type") != "access" or claims["exp"] <= self._clock.now().timestamp():
             raise NotAuthenticated("token no válido")
-        return Actor(user_ref=claims["sub"], role=claims["role"], access_token=token)
+        return Actor(user_ref=claims["sub"], role=claims["role"], access_token=token,
+                     auth_time=datetime.fromtimestamp(claims["auth_time"], timezone.utc))

@@ -1,13 +1,19 @@
 """Tests de la API y del arranque."""
+import json
+import logging
 import uuid
 from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 
-from services.profiles.domain.errors import EmailUnavailable, IdentityUnavailable, WrongPassword
+from services.profiles import main
+from services.profiles.adapters.jwt_verifier import JwtTokenVerifier
+from services.profiles.domain.errors import (ConcurrentUpdate, EmailUnavailable, IdentityUnavailable,
+                                             TooManyEmailChanges, WrongPassword)
 from services.profiles.main import build_app
 from urbanmove_shared.config import ConfigError
+from urbanmove_shared.logging import JsonFormatter
 
 DATOS = {"full_name": "Ana Pérez", "email": "ana@example.com", "phone": "+34600111222"}
 
@@ -37,9 +43,18 @@ def test_tokens_rechazados(client, ctx, auth):
         assert respuesta.status_code == 401 and respuesta.headers["WWW-Authenticate"] == "Bearer"
 
 
+def test_baja_con_un_login_antiguo(client, ctx, auth):
+    client.put("/profiles/ana", json=DATOS, headers=auth())
+    viejo = auth(auth_time=int((ctx.clock.now() - timedelta(minutes=6)).timestamp()))
+    respuesta = client.delete("/profiles/ana", headers=viejo)
+    assert (respuesta.status_code, respuesta.json()["code"]) == (403, "recent_login_required")
+
+
 def test_perfil_ajeno(client, auth):
     client.put("/profiles/ana", json=DATOS, headers=auth())
-    assert client.get("/profiles/ana", headers=auth("eva")).status_code == 403
+    for metodo, cuerpo in (("GET", None), ("PUT", DATOS | {"full_name": "Eva"}), ("DELETE", None)):
+        assert client.request(metodo, "/profiles/ana", json=cuerpo, headers=auth("eva")).status_code == 403
+    assert client.get("/profiles/ana", headers=auth()).json()["full_name"] == "Ana Pérez"
     assert client.get("/profiles/ana", headers=auth("jefa", "admin")).status_code == 200
 
 
@@ -50,13 +65,31 @@ def test_los_errores_no_repiten_datos_personales(client, auth):
         assert not any(dato in respuesta.text for dato in ("Pérez", "correo-malo", "12345678Z"))
 
 
+@pytest.mark.parametrize("campo", ["full_name", "email", "phone", "current_password"])
+def test_caracteres_imposibles_de_guardar(client, auth, campo):
+    cuerpo = json.dumps(DATOS | {campo: "\ud800"})
+    respuesta = client.put("/profiles/ana", content=cuerpo, headers=auth() | {"Content-Type": "application/json"})
+    assert respuesta.status_code == 422 and respuesta.json()["detail"][0]["loc"] == ["body", campo]
+
+
+def test_errores_del_framework(client):
+    respuesta = client.get("/nada")
+    assert (respuesta.status_code, respuesta.json()["code"]) == (404, "not_found")
+
+
+def test_peticion_demasiado_grande(client, auth):
+    respuesta = client.put("/profiles/ana", content=b"x" * 17_000, headers=auth())
+    assert (respuesta.status_code, respuesta.json()["code"]) == (413, "body_too_large")
+
+
 def test_cambio_de_correo(client, ctx, auth):
     client.put("/profiles/ana", json=DATOS | {"current_password": "mi-clave"}, headers=auth())
-    assert ctx.login_email.calls == [("ana", "ana@example.com", "mi-clave")]
-    for error, estado in ((EmailUnavailable, 409), (WrongPassword, 403), (IdentityUnavailable, 503)):
+    assert ctx.login_email.calls[0][1:] == ("ana@example.com", "mi-clave", 0)
+    for error, estado in ((EmailUnavailable, 409), (ConcurrentUpdate, 409), (WrongPassword, 403),
+                          (TooManyEmailChanges, 429), (IdentityUnavailable, 503)):
         ctx.login_email.error = error("no")
         respuesta = client.put("/profiles/ana", json=DATOS | {"email": "nuevo@example.com"}, headers=auth())
-        assert respuesta.status_code == estado
+        assert (respuesta.status_code, respuesta.json()["code"]) == (estado, error.code)
 
 
 def test_el_correlation_id_llega_al_evento(client, ctx, auth):
@@ -65,11 +98,31 @@ def test_el_correlation_id_llega_al_evento(client, ctx, auth):
     assert respuesta.headers["X-Correlation-ID"] == cid == ctx.bus.published[0][1].correlation_id
 
 
-def test_arranque():
-    env = {"JWT_SIGNING_KEY": "j" * 32, "IDENTITY_URL": "http://identity"}
-    assert TestClient(build_app(env)).get("/health").json() == {"status": "ok"}
+def test_arranque(ctx, auth):
+    env = {"BACKEND": "memory", "JWT_SIGNING_KEY": "k" * 32, "IDENTITY_URL": "http://127.0.0.1:1"}
+    app = TestClient(build_app(env))
+    assert app.get("/health").json() == {"status": "ok"}
+    valido = auth(key="k" * 32, exp=4102444800)  # año 2100
+    assert app.get("/profiles/ana", headers=valido).status_code == 404  # token aceptado, perfil inexistente
+    assert app.put("/profiles/ana", json=DATOS, headers=valido).status_code == 503  # nadie escucha en esa URL
     for falta in env:
         with pytest.raises(ConfigError):
             build_app({nombre: valor for nombre, valor in env.items() if nombre != falta})
     with pytest.raises(NotImplementedError):
         build_app({"BACKEND": "aws"})
+
+
+def test_opciones_del_servidor(monkeypatch):
+    opciones = {}
+    for nombre, valor in (("BACKEND", "memory"), ("JWT_SIGNING_KEY", "k" * 32), ("IDENTITY_URL", "http://identity")):
+        monkeypatch.setenv(nombre, valor)
+    monkeypatch.setattr(main.uvicorn, "run", lambda app, **kwargs: opciones.update(kwargs))
+    main.main()
+    assert opciones["log_config"] is None  # los logs pasan por nuestro formateador
+    assert isinstance(logging.getLogger().handlers[0].formatter, JsonFormatter)
+    assert opciones["timeout_graceful_shutdown"] < 30 and opciones["timeout_keep_alive"] > 60
+
+
+def test_clave_de_firma_corta(ctx):
+    with pytest.raises(ValueError):
+        JwtTokenVerifier("corta", ctx.clock)
