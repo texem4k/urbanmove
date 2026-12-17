@@ -18,6 +18,14 @@ class InvalidCredentials(IdentityError):
     """No distingue entre correo desconocido, contraseña errónea y cuenta de baja."""
 
 
+class WrongPassword(IdentityError):
+    """La contraseña actual falta o no es correcta al cambiar un dato sensible."""
+
+
+class ConcurrentUpdate(IdentityError):
+    """La cuenta cambió entre la lectura y la escritura."""
+
+
 class InvalidToken(IdentityError):
     pass
 

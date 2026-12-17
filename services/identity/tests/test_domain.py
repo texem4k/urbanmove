@@ -5,8 +5,9 @@ from datetime import timedelta
 import jwt
 import pytest
 
-from services.identity.domain.errors import (AccountNotFound, EmailAlreadyRegistered, InvalidCredentials,
-                                             InvalidRegistration, InvalidToken)
+from services.identity.domain.errors import (AccountNotFound, ConcurrentUpdate, EmailAlreadyRegistered,
+                                             InvalidCredentials, InvalidRegistration, InvalidToken,
+                                             WrongPassword)
 from services.identity.domain.model import Role
 from services.identity.domain.passwords import hash_password, verify_password
 
@@ -100,6 +101,44 @@ def test_refresh_rechaza_tokens_ajenos(ctx):
     for token in (access, falsificado, sin_firma, "basura"):
         with pytest.raises(InvalidToken):
             ctx.service.refresh(token)
+
+
+def test_cambiar_el_correo_cambia_el_login_y_libera_el_anterior(ctx):
+    account = ctx.service.register(EMAIL, PASSWORD)
+    tokens = ctx.service.login(EMAIL, PASSWORD)
+    ctx.service.change_email(tokens.access_token, " Nuevo@Example.com ", PASSWORD)
+    ctx.service.change_email(tokens.access_token, "nuevo@example.com", None)  # repetir no pide contraseña
+
+    ctx.service.login("nuevo@example.com", PASSWORD)
+    with pytest.raises(InvalidCredentials):
+        ctx.service.login(EMAIL, PASSWORD)
+    assert ctx.service.register(EMAIL, PASSWORD).user_ref != account.user_ref
+
+
+def test_cambio_de_correo_rechazado(ctx):
+    ctx.service.register(EMAIL, PASSWORD)
+    ctx.service.register("eva@example.com", PASSWORD)
+    tokens = ctx.service.login(EMAIL, PASSWORD)
+    for token, email, password, error in [
+        (tokens.access_token, "nuevo@example.com", None, WrongPassword),
+        (tokens.access_token, "nuevo@example.com", "incorrecta", WrongPassword),
+        (tokens.access_token, "eva@example.com", PASSWORD, EmailAlreadyRegistered),
+        (tokens.access_token, "mal", PASSWORD, InvalidRegistration),
+        (tokens.refresh_token, "nuevo@example.com", PASSWORD, InvalidToken),
+    ]:
+        with pytest.raises(error):
+            ctx.service.change_email(token, email, password)
+    ctx.service.login(EMAIL, PASSWORD)
+
+
+def test_cambio_de_correo_simultaneo_con_la_baja(ctx):
+    account = ctx.service.register(EMAIL, PASSWORD)
+    token = ctx.service.login(EMAIL, PASSWORD).access_token
+    ctx.service.deactivate(account.user_ref)
+    with pytest.raises(ConcurrentUpdate):
+        ctx.accounts.change_email(account, "otro-hash")
+    with pytest.raises(InvalidToken):
+        ctx.service.change_email(token, "nuevo@example.com", PASSWORD)
 
 
 def test_baja_borra_la_correspondencia_y_corta_el_acceso(ctx):

@@ -5,7 +5,7 @@ import re
 import uuid
 
 from services.identity.domain.errors import (AccountNotFound, InvalidCredentials, InvalidRegistration,
-                                             InvalidToken)
+                                             InvalidToken, WrongPassword)
 from services.identity.domain.model import Account, Role, Tokens
 from services.identity.domain.passwords import hash_password, verify_password
 from services.identity.ports import AccountRepository, TokenService
@@ -30,9 +30,7 @@ class IdentityService:
 
     def register(self, email: str, password: str, role: Role = Role.USER) -> Account:
         """`role` es para las semillas: la API pública solo crea usuarios `user`."""
-        email = _normalizar(email)
-        if len(email) > EMAIL_MAX or not _PATRON_EMAIL.fullmatch(email):
-            raise InvalidRegistration("el correo no es válido")
+        email = _correo_valido(email)
         if not PASSWORD_MIN <= len(password) <= PASSWORD_MAX:
             raise InvalidRegistration(f"la contraseña debe tener entre {PASSWORD_MIN} y {PASSWORD_MAX} caracteres")
         ahora = self._clock.now()
@@ -64,6 +62,20 @@ class IdentityService:
             raise InvalidToken("token no válido")
         return self._tokens.issue_access(account)
 
+    def change_email(self, access_token: str, email: str, current_password: str | None) -> None:
+        """Cambia el correo del login. Si ya es ese, no hace nada ni pide contraseña:
+        así Perfiles puede repetir la petición si se quedó a medias."""
+        account = self._accounts.find_by_user_ref(self._tokens.verify_access(access_token))
+        if account is None or not account.active:
+            raise InvalidToken("token no válido")
+        nuevo = self._email_hash(_correo_valido(email))
+        if nuevo == account.email_hash:
+            return
+        # Con un token robado no basta para dejar al usuario sin acceso a su cuenta.
+        if current_password is None or not verify_password(current_password, account.password_hash):
+            raise WrongPassword("para cambiar el correo hace falta la contraseña actual correcta")
+        self._accounts.change_email(account, nuevo)
+
     def deactivate(self, ref: str) -> None:
         """Idempotente: el mismo evento puede llegar más de una vez."""
         account = self._accounts.find_by_user_ref(ref)
@@ -74,6 +86,15 @@ class IdentityService:
 
     def _email_hash(self, email: str) -> str:
         return pseudonymize(email, self._key, "email")
+
+
+def _correo_valido(email: str) -> str:
+    """OJO: solo comprueba el formato. Nadie verifica que el correo sea del usuario, ni al
+    registrarse ni al cambiarlo; el plan no lo pide."""
+    email = _normalizar(email)
+    if len(email) > EMAIL_MAX or not _PATRON_EMAIL.fullmatch(email):
+        raise InvalidRegistration("el correo no es válido")
+    return email
 
 
 def _normalizar(email: str) -> str:

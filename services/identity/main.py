@@ -17,7 +17,7 @@ from services.identity.adapters.memory_repository import InMemoryAccountReposito
 from services.identity.api import create_app
 from services.identity.domain.service import IdentityService
 from urbanmove_shared.adapters.factory import build_clock, build_publisher
-from urbanmove_shared.config import Settings, env_int
+from urbanmove_shared.config import Settings, env_int, env_str
 from urbanmove_shared.logging import configure_logging
 
 
@@ -29,8 +29,9 @@ def build_app(env: Mapping[str, str] | None = None) -> FastAPI:
         raise NotImplementedError("Identidad aún no tiene adaptadores de AWS (DynamoDB y SSM)")
     clock = build_clock(settings)
     tokens = JwtTokenService(
-        # Claves nuevas en cada arranque: en memoria tampoco sobreviven las cuentas.
-        key=secrets.token_hex(32),
+        # Sin JWT_SIGNING_KEY se genera una: basta para Identidad sola, pero los demás servicios
+        # solo aceptarán sus tokens si todos arrancan con la misma.
+        key=env_str(env, "JWT_SIGNING_KEY", secrets.token_hex(32)),
         clock=clock,
         access_ttl=timedelta(seconds=env_int(env, "ACCESS_TOKEN_TTL_SECONDS", 15 * 60)),
         refresh_ttl=timedelta(seconds=env_int(env, "REFRESH_TOKEN_TTL_SECONDS", 7 * 24 * 3600)),

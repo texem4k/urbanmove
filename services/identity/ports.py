@@ -19,6 +19,14 @@ class AccountRepository(Protocol):
 
     def find_by_user_ref(self, user_ref: str) -> Account | None: ...
 
+    def change_email(self, account: Account, new_email_hash: str) -> None:
+        """Cambia el correo de forma atómica y libera el anterior.
+
+        Lanza EmailAlreadyRegistered si el nuevo es de otra cuenta, y ConcurrentUpdate si
+        `account` ya no es la versión guardada.
+        """
+        ...
+
     def save_deactivated(self, account: Account) -> None:
         """Sustituye la cuenta por su versión de baja y libera el correo."""
         ...
@@ -29,6 +37,10 @@ class TokenService(Protocol):
 
     def issue_access(self, account: Account) -> tuple[str, int]:
         """Devuelve el access token y los segundos que dura."""
+        ...
+
+    def verify_access(self, token: str) -> str:
+        """Devuelve el `user_ref` o lanza InvalidToken."""
         ...
 
     def verify_refresh(self, token: str) -> str:

@@ -29,6 +29,18 @@ def test_codigos_de_error(client):
     assert client.post("/auth/register", json=CREDENCIALES | {"email": "mal"}).status_code == 422
 
 
+def test_cambio_de_correo(client):
+    client.post("/auth/register", json=CREDENCIALES)
+    token = client.post("/auth/login", json=CREDENCIALES).json()["access_token"]
+    cuerpo = {"email": "nuevo@example.com", "current_password": CREDENCIALES["password"]}
+    auth = {"Authorization": f"Bearer {token}"}
+    assert client.put("/auth/email", json=cuerpo).status_code == 401
+    assert client.put("/auth/email", json=cuerpo | {"current_password": "otra"}, headers=auth).status_code == 403
+    assert client.put("/auth/email", json=cuerpo, headers=auth).status_code == 204
+    assert client.post("/auth/login", json=CREDENCIALES).status_code == 401
+    assert client.post("/auth/login", json=CREDENCIALES | {"email": cuerpo["email"]}).status_code == 200
+
+
 def test_nadie_puede_asignarse_un_rol(client, ctx):
     assert client.post("/auth/register", json=CREDENCIALES | {"role": "admin"}).status_code == 422
     assert ctx.bus.published == []

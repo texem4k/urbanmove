@@ -1,0 +1,52 @@
+from datetime import timedelta
+from types import SimpleNamespace
+
+import jwt
+import pytest
+from fastapi.testclient import TestClient
+
+from services.profiles.adapters.jwt_verifier import JwtTokenVerifier
+from services.profiles.adapters.memory_repository import InMemoryProfileRepository
+from services.profiles.api import create_app
+from services.profiles.domain.service import ProfileService
+from urbanmove_shared.adapters.memory.clock import FixedClock
+from urbanmove_shared.adapters.memory.sqs_consumer import InMemoryBus
+
+CLAVE_JWT = "j" * 32
+
+
+class FakeLoginEmail:
+    """Identidad de mentira: anota las llamadas y falla si se le pide."""
+
+    def __init__(self):
+        self.calls, self.error = [], None
+
+    def change(self, actor, email, current_password):
+        self.calls.append((actor.user_ref, email, current_password))
+        if self.error:
+            raise self.error
+
+
+@pytest.fixture
+def ctx():
+    """Perfiles completo en memoria, con la hora controlada."""
+    clock, bus = FixedClock(), InMemoryBus()
+    profiles = InMemoryProfileRepository(bus)
+    login_email = FakeLoginEmail()
+    return SimpleNamespace(clock=clock, bus=bus, profiles=profiles, login_email=login_email,
+                           service=ProfileService(profiles, login_email, clock))
+
+
+@pytest.fixture
+def client(ctx):
+    return TestClient(create_app(ctx.service, JwtTokenVerifier(CLAVE_JWT, ctx.clock)))
+
+
+@pytest.fixture
+def auth(ctx):
+    """Cabecera con un token como los de Identidad; los argumentos permiten estropearlo."""
+    def crear(user_ref="ana", role="user", key=CLAVE_JWT, **cambios):
+        claims = {"sub": user_ref, "role": role, "type": "access", "iss": "urbanmove-identity",
+                  "exp": ctx.clock.now() + timedelta(minutes=15)} | cambios
+        return {"Authorization": f"Bearer {jwt.encode(claims, key, algorithm='HS256')}"}
+    return crear

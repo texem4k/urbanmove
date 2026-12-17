@@ -2,20 +2,24 @@
 from __future__ import annotations
 
 import uuid
+from typing import Annotated
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
-from services.identity.domain.errors import (EmailAlreadyRegistered, IdentityError, InvalidCredentials,
-                                             InvalidRegistration, InvalidToken)
+from services.identity.domain.errors import (ConcurrentUpdate, EmailAlreadyRegistered, IdentityError,
+                                             InvalidCredentials, InvalidRegistration, InvalidToken,
+                                             WrongPassword)
 from services.identity.domain.model import Role
 from services.identity.domain.service import IdentityService
 from urbanmove_shared.logging import get_logger, set_correlation_id
 
 CORRELATION_HEADER = "X-Correlation-ID"
-_ESTADOS = {InvalidRegistration: 422, EmailAlreadyRegistered: 409, InvalidCredentials: 401, InvalidToken: 401}
+_ESTADOS = {InvalidRegistration: 422, EmailAlreadyRegistered: 409, ConcurrentUpdate: 409,
+            InvalidCredentials: 401, InvalidToken: 401, WrongPassword: 403}
 logger = get_logger(__name__)
 
 
@@ -32,6 +36,11 @@ class RefreshRequest(_Peticion):
     refresh_token: str = Field(repr=False)
 
 
+class EmailChange(_Peticion):
+    email: str = Field(repr=False)
+    current_password: str | None = Field(default=None, repr=False)
+
+
 class RegisteredUser(BaseModel):
     user_ref: str
     role: Role
@@ -45,6 +54,18 @@ class AccessTokenResponse(BaseModel):
 
 class TokensResponse(AccessTokenResponse):
     refresh_token: str
+
+
+def token_de_acceso(
+    cabecera: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))],
+) -> str:
+    if cabecera is None:
+        raise InvalidToken("falta el token de acceso")
+    return cabecera.credentials
+
+
+# A nivel de módulo: con `from __future__ import annotations`, FastAPI no resuelve nombres locales.
+TokenDeAcceso = Annotated[str, Depends(token_de_acceso)]
 
 
 def create_app(service: IdentityService) -> FastAPI:
@@ -87,6 +108,11 @@ def create_app(service: IdentityService) -> FastAPI:
     def refresh(body: RefreshRequest) -> AccessTokenResponse:
         access, expires_in = service.refresh(body.refresh_token)
         return AccessTokenResponse(access_token=access, expires_in=expires_in)
+
+    @app.put("/auth/email", status_code=204)
+    def change_email(body: EmailChange, token: TokenDeAcceso) -> None:
+        """Lo llama Perfiles al cambiar el correo, para que perfil y login no se separen."""
+        service.change_email(token, body.email, body.current_password)
 
     return app
 

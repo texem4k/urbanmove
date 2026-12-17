@@ -37,7 +37,13 @@ class JwtTokenService:
         claims = {"sub": account.user_ref, "role": account.role.value, "type": "access"}
         return self._firmar(claims, self._access_ttl), int(self._access_ttl.total_seconds())
 
+    def verify_access(self, token: str) -> str:
+        return self._verificar(token, "access")
+
     def verify_refresh(self, token: str) -> str:
+        return self._verificar(token, "refresh")
+
+    def _verificar(self, token: str, tipo: str) -> str:
         try:
             claims = jwt.decode(
                 token, self._key, algorithms=[ALGORITHM], issuer=ISSUER,
@@ -46,7 +52,7 @@ class JwtTokenService:
             )
         except jwt.PyJWTError:
             raise InvalidToken("token no válido") from None
-        if claims.get("type") != "refresh" or claims["exp"] <= self._clock.now().timestamp():
+        if claims.get("type") != tipo or claims["exp"] <= self._clock.now().timestamp():
             raise InvalidToken("token no válido")
         return claims["sub"]
 
