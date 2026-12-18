@@ -83,3 +83,16 @@ class Clock(Protocol):
     def now(self) -> datetime:
         """Hora actual en UTC (con zona horaria). En tests se sustituye por una hora fija."""
         ...
+
+
+@runtime_checkable
+class ProcessedEvents(Protocol):
+    """Registro de `event_id` ya procesados. La entrega es at-least-once: hay que deduplicar."""
+
+    def mark_if_new(self, event_id: str) -> bool:
+        """True si es la primera vez (y lo marca); False si ya se había procesado."""
+        ...
+
+    def forget(self, event_id: str) -> None:
+        """Quita la marca, para reintentar un evento cuyo procesamiento falló."""
+        ...
