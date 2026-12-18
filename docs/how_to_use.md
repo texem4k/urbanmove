@@ -1,0 +1,37 @@
+# How to Use...
+
+Sería un README con las operaciones y cosas que vayamos añadiendo para saber cómo funciona. Por que son muchos servicios y cosas, y estaría bien tener un lugar donde añadir cómo funcionan
+ciertos módulos o componentes de la app.
+
+
+
+### Outbox y relay
+#### Qué garantiza
+- **No se pierde ningún evento.** El cambio de la entidad y el evento se escriben en la misma transacción de DynamoDB (`transact_with_event`). Si la transacción falla, no hay cambio ni evento. Si SNS falla después, el evento sigue en la tabla y DynamoDB Streams reintenta.
+- **At-least-once.** Un evento puede publicarse más de una vez (reintento de Streams, caída entre publicar y confirmar). Los consumidores deduplican por `event_id` con `ProcessedEvents` / `process_once`.
+- **Sin garantía de orden.** Cada ítem de outbox tiene su propia clave, así que Streams no ordena eventos de una misma entidad, y SNS estándar tampoco. Dos eventos de la misma reserva pueden llegar al revés.
+
+#### Cómo usarlo en un servicio
+```python
+transact_with_event(tabla, [
+    Put({"PK": "RES#r1", "SK": "META", "status": "PENDING"}),
+    Put({"PK": "LOCK#v1", "SK": "LOCK"}, if_not_exists=True),
+], "domain", new_event("ReservationCreated", "reservations", {...}), ahora)
+```
+Operaciones disponibles: `Put`, `Update` (con `expect` para validar el estado actual), `Delete` y `ConditionCheck`. `tabla` es `DynamoTransactionalTable` (AWS) o `InMemoryTransactionalTable` (tests). Máximo 100 operaciones y un ítem no puede aparecer dos veces.
+
+#### Reglas para los consumidores (orden)
+- No asumas que `ReservationCreated` llega antes que `ReservationConfirmed`.
+- Decide con el `timestamp` del envelope o con la tabla de estados cerrados (plan §4): una transición imposible desde el estado actual se descarta o se aparca.
+- Aplica el cambio de forma idempotente y deduplica por `event_id`.
+Pendiente (no implementado): clave por entidad si alguna app necesita orden estricto.
+
+#### Qué eventos no pasan por el outbox
+Los de `interactions` (`AvailabilitySearched`, `VehicleTelemetryReceived`, `ReservationRejected`...) no cambian estado: se publican directo en SNS. `ReservationRejected` nace de una transacción que falló, así que no puede ir dentro de ella.
+
+#### Datos para el Terraform (pendiente)
+- Tabla de cada servicio: `PK`/`SK` de tipo texto, Streams con `NEW_IMAGE`, TTL sobre el atributo `ttl`.
+- Event source mapping hacia la Lambda `outbox-relay`: `ReportBatchItemFailures`, filtro `eventName = INSERT`, destino de error en SQS (DLQ), `MaximumRetryAttempts` acotado. Streams descarta registros a las 24 h y el destino de error guarda solo la posición del registro, no su contenido; el ítem sigue en la tabla 7 días.
+- Variables de la Lambda: `BACKEND=aws`, `SNS_TOPIC_ARN_DOMAIN`, `SNS_TOPIC_ARN_INTERACTIONS`, `SNS_TOPIC_ARN_PLATFORM`.
+- Permisos: `sns:Publish` en los tres tópicos y lectura del stream.
+- Métricas: `OutboxPublished`, `OutboxPublishFailed`, `OutboxPoisoned` (ítem corrupto omitido).
