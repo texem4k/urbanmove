@@ -83,3 +83,24 @@ class Clock(Protocol):
     def now(self) -> datetime:
         """Hora actual en UTC (con zona horaria). En tests se sustituye por una hora fija."""
         ...
+
+
+@runtime_checkable
+class ProcessedEvents(Protocol):
+    """Registro de eventos procesados. La entrega es at-least-once: hay que deduplicar.
+
+    Ciclo: `try_start` (toma un alquiler) -> procesar -> `complete`. Si el proceso se cae a
+    mitad, el alquiler caduca y la reentrega puede volver a procesar el evento."""
+
+    def try_start(self, event_id: str) -> bool:
+        """True si este proceso debe procesar el evento: es nuevo, o su alquiler anterior caducó.
+        False si ya está hecho o lo está procesando otro con el alquiler vigente."""
+        ...
+
+    def complete(self, event_id: str) -> None:
+        """Marca el evento como procesado para siempre (hasta que caduque el registro)."""
+        ...
+
+    def release(self, event_id: str) -> None:
+        """Libera el alquiler tras un fallo, para que el reintento pueda procesarlo ya."""
+        ...
