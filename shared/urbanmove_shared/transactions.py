@@ -1,0 +1,60 @@
+"""Operaciones de una escritura transaccional, como datos (adaptadores AWS y en memoria).
+
+Cada servicio decide qué operaciones arma en su repositorio; el ejecutor
+(`transact_write` de la tabla) las aplica todas o ninguna. Valores simples: str/int.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol, Union
+
+
+class TransactionCanceled(Exception):
+    """Equivale a TransactionCanceledException: ninguna escritura de la transacción se aplicó."""
+
+
+@dataclass(frozen=True)
+class Put:
+    item: dict[str, Any]          # debe incluir PK y SK
+    if_not_exists: bool = False   # condición `attribute_not_exists(PK)`, como el cerrojo LOCK#
+
+
+@dataclass(frozen=True)
+class Update:
+    """Cambia atributos de un ítem que debe existir. `expect`: valores que deben tener ahora
+    (p. ej. {"status": "PENDING"} para una transición de estado válida)."""
+    pk: str
+    sk: str
+    set: dict[str, Any]
+    expect: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Delete:
+    """Borra un ítem (p. ej. soltar el cerrojo LOCK#). `must_exist`: falla si no existe."""
+    pk: str
+    sk: str
+    must_exist: bool = False
+    expect: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ConditionCheck:
+    """No escribe nada: solo exige que un ítem exista (o no) y tenga ciertos valores."""
+    pk: str
+    sk: str
+    exists: bool = True
+    expect: dict[str, Any] = field(default_factory=dict)
+
+
+Operation = Union[Put, Update, Delete, ConditionCheck]
+
+
+class TransactionalTable(Protocol):
+    def transact_write(self, ops: list[Operation]) -> None: ...
+
+
+def key_of(op: Operation) -> tuple[str, str]:
+    if isinstance(op, Put):
+        return op.item["PK"], op.item["SK"]
+    return op.pk, op.sk

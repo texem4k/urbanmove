@@ -63,7 +63,7 @@ def test_factory_memory():
     assert isinstance(factory.build_clock(cfg), Clock)
     factory.reset_memory_bus()
     aws = Settings.from_env({"BACKEND": "aws"})
-    with pytest.raises(NotImplementedError):
-        factory.build_metrics_sink(aws)
+    from urbanmove_shared.adapters.aws.emf_metrics import EmfMetricsSink
+    assert isinstance(factory.build_metrics_sink(aws), EmfMetricsSink)
     with pytest.raises(NotImplementedError):
         factory.build_secret_store(aws)
