@@ -78,6 +78,34 @@ Si dos cambios se cruzan, gana el que se guardó sobre la versión más reciente
 - **Contraseñas (§1.1):** Argon2id en lugar de scrypt. Motivo en `docs/dependencies.md`.
 - **Contratos (§3.2):** se añaden `PUT /auth/email-changes` y el consumo de `UserProfileUpdated`.
 
+## Persistencia
+
+Tabla `<RESOURCE_PREFIX>identity`, que Terraform pasa al servicio en `TABLE_NAME`. Clave `PK` + `SK` (texto), pago por petición, Streams con `NEW_IMAGE` y TTL sobre `ttl`, como todas las tablas (`docs/how_to_use.md`). Sin índices secundarios.
+
+Se escribe con la tabla transaccional de `shared` (`urbanmove_shared.transactions`): cada cambio, con su evento si lo tiene, es una sola transacción.
+
+**Propuesta pendiente de validar con B (tabla) y C (outbox).** Aún no hay adaptador de DynamoDB.
+
+| Elemento | `PK` | `SK` | Atributos |
+| :--- | :--- | :--- | :--- |
+| Cuenta | `ACCOUNT#<user_ref>` | `ACCOUNT` | `role`, `status` (`ACTIVE` o `DEACTIVATED`), `created_at`, `deactivated_at` (solo tras la baja), `user_id`, `email_hash`, `password_hash`, `email_changes` (JSON), `confirmed_profile_version`, `version` |
+| Correo ocupado | `EMAIL#<email_hash>` | `EMAIL` | `user_ref`, `status` (`ACTIVE` o `RELEASED`) |
+| Evento | `OUTBOX#<event_id>` | `EVENT` | El formato de `shared/urbanmove_shared/outbox.py` |
+
+- **Unicidad del correo:** la garantiza `EMAIL#`, que existe por cada correo de login o reservado. Un índice secundario no la garantizaría.
+- **Nada se borra.** Un correo liberado (baja, cambio o reserva descartada) pasa a `RELEASED`, y quien lo use después lo reutiliza. La cuenta anterior conserva su `email_hash`.
+- **Las fechas** van en ISO 8601 UTC. Las reservas, como texto JSON, porque la tabla transaccional solo admite texto y números.
+
+| Operación | Transacción |
+| :--- | :--- |
+| Alta | `Put` de la cuenta si no existe, ocupar el correo y evento `UserRegistered` |
+| Cualquier otro cambio | `Update` de la cuenta con la condición `version` = la leída; ocupar los correos nuevos y liberar los que ya no usa |
+| Ocupar un correo | `Put` si no existe, o `Update` que exige `RELEASED` si ya se usó antes |
+| Liberar un correo | `Update` a `RELEASED` que exige que siga siendo de esa cuenta |
+| Login | Leer `EMAIL#` y, si está `ACTIVE`, la cuenta. Lecturas consistentes |
+
+Si la transacción se cancela, se vuelve a leer el correo para dar la respuesta: si es de otra cuenta, `email_already_registered`; si no, `concurrent_update`. Las transacciones de DynamoDB no se mezclan entre sí, así que dos altas con el mismo correo nunca ganan las dos.
+
 ## Configuración
 
 | Variable | Obligatoria | Valor por defecto |
@@ -86,6 +114,7 @@ Si dos cambios se cruzan, gana el que se guardó sobre la versión más reciente
 | `JWT_SIGNING_KEY` | Para usarla con otros servicios | Una aleatoria en cada arranque. Mínimo 32 bytes |
 | `ACCESS_TOKEN_TTL_SECONDS` | No | 900 (15 minutos) |
 | `REFRESH_TOKEN_TTL_SECONDS` | No | 604800 (7 días) |
+| `TABLE_NAME` | Con `BACKEND=aws` | — |
 | `HOST`, `PORT` | No | `127.0.0.1`, `8000`. En un contenedor, `HOST=0.0.0.0` |
 
 Las comunes (`LOG_LEVEL`, `ENVIRONMENT`...) están en `shared/urbanmove_shared/config.py`.

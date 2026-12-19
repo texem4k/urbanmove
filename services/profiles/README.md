@@ -54,6 +54,28 @@ Como mucho hay 10 llamadas a Identidad a la vez, para que, si se cuelga, el rest
 
 **No se borra ningún dato.** El perfil se marca como dado de baja (`active`, `deactivated_at`) y conserva los datos personales, pero la API deja de mostrarlos, también a `admin`. El plan (§8) pide anonimizarlo: es una diferencia decidida a propósito.
 
+## Persistencia
+
+Tabla `<RESOURCE_PREFIX>profiles`, que Terraform pasa al servicio en `TABLE_NAME`. Clave `PK` + `SK` (texto), pago por petición, Streams con `NEW_IMAGE` y TTL sobre `ttl`, como todas las tablas (`docs/how_to_use.md`). Sin índices secundarios.
+
+Se escribe con la tabla transaccional de `shared` (`urbanmove_shared.transactions`): cada cambio, con su evento si lo tiene, es una sola transacción.
+
+**Propuesta pendiente de validar con B (tabla) y C (outbox).** Aún no hay adaptador de DynamoDB.
+
+| Elemento | `PK` | `SK` | Atributos |
+| :--- | :--- | :--- | :--- |
+| Perfil | `PROFILE#<user_ref>` | `PROFILE` | `status` (`ACTIVE` o `DEACTIVATED`), `personal` (JSON, `null` si está vacío), `created_at`, `updated_at`, `deactivated_at` (solo tras la baja), `version` |
+| Evento | `OUTBOX#<event_id>` | `EVENT` | El formato de `shared/urbanmove_shared/outbox.py` |
+
+Los datos personales van en un único atributo JSON: así vaciar un campo es una escritura normal, y nadie más lee esta tabla (plan §7.3).
+
+| Operación | Transacción |
+| :--- | :--- |
+| Crear | `Put` si no existe |
+| Editar | `Update` con la condición `version` = la leída, y evento `UserProfileUpdated` |
+| Baja | `Update` con la condición `version` = la leída, y evento `UserDeactivated`. Si el perfil no existe, `Put` ya de baja, para que un `UserRegistered` tardío no lo cree. Si ya estaba de baja, nada |
+| Leer | Lectura consistente |
+
 ## Configuración
 
 | Variable | Obligatoria | Valor por defecto |
@@ -61,6 +83,7 @@ Como mucho hay 10 llamadas a Identidad a la vez, para que, si se cuelga, el rest
 | `BACKEND` | Sí | — (`memory`; `aws` aún no está implementado) |
 | `IDENTITY_URL` | Sí | — |
 | `JWT_SIGNING_KEY` | Sí | — La misma que Identidad |
+| `TABLE_NAME` | Con `BACKEND=aws` | — |
 | `HOST`, `PORT` | No | `127.0.0.1`, `8000`. En un contenedor, `HOST=0.0.0.0` |
 
 Las comunes (`LOG_LEVEL`, `ENVIRONMENT`...) están en `shared/urbanmove_shared/config.py`.
