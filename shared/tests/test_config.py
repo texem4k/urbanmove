@@ -1,7 +1,17 @@
 """Tests de config.py. Pasan un dict como entorno: no tocan el entorno real ni AWS."""
 import pytest
-
+from urbanmove_shared.adapters.factory import _boto_client
 from urbanmove_shared.config import ConfigError, Settings, env_bool, env_int, env_str
+
+
+def test_verifica_backoff_retry(monkeypatch):
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "x")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "x")
+    settings = Settings.from_env({"AWS_MAX_RETRIES": "3"})
+    client = _boto_client(settings, "sqs")
+    retries = client.meta.config.retries
+    assert retries["mode"] == "standard"
+    assert retries["total_max_attempts"] == 4  # 3 reintentos + el primer intento
 
 
 def test_valores_por_defecto():
@@ -12,19 +22,19 @@ def test_valores_por_defecto():
     assert s.aws_profile is None
 
 
-def test_lee_el_entorno_y_normaliza():
+def test_leer_environment_y_normaliza():
     s = Settings.from_env({"SERVICE_NAME": "rides", "LOG_LEVEL": "debug", "AWS_PROFILE": ""})
     assert s.service_name == "rides"
     assert s.log_level == "DEBUG"   # se pasa a mayúsculas
     assert s.aws_profile is None    # cadena vacía = sin perfil
 
 
-def test_nivel_de_log_invalido():
+def test_niveles_log_invalidos():
     with pytest.raises(ConfigError):
         Settings.from_env({"LOG_LEVEL": "CHARLATAN"})
 
 
-def test_obligatoria_sin_valor():
+def test_valor_requerido():
     with pytest.raises(ConfigError):
         env_str({}, "TABLE_NAME")
 
@@ -46,16 +56,16 @@ def test_settings_es_inmutable():
         s.log_level = "DEBUG"
 
 
-def test_bool_vacio_usa_el_valor_por_defecto():
+def test_empty_bool_valor_por_defecto():
     assert env_bool({"X": ""}, "X", True) is True
     assert env_bool({"X": "no"}, "X", True) is False
 
 
-def test_perfil_solo_espacios_es_none():
+def test_perfil_vacío():
     assert Settings.from_env({"AWS_PROFILE": "   "}).aws_profile is None
 
 
-def test_los_errores_no_repiten_el_valor():
+def test_no_repetir_valor():
     for f, valor in ((env_int, "clave-secreta-123"), (env_bool, "clave-secreta-123")):
         with pytest.raises(ConfigError) as e:
             f({"X": valor}, "X")
@@ -63,3 +73,10 @@ def test_los_errores_no_repiten_el_valor():
     with pytest.raises(ConfigError) as e:
         Settings.from_env({"LOG_LEVEL": "clave-secreta-123"})
     assert "clave-secreta-123" not in str(e.value)
+
+
+def test_aws_max_retries():
+    assert Settings.from_env({}).aws_max_retries == 4
+    assert Settings.from_env({"AWS_MAX_RETRIES": "0"}).aws_max_retries == 0
+    with pytest.raises(ConfigError):
+        Settings.from_env({"AWS_MAX_RETRIES": "-1"})

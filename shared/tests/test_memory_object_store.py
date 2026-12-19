@@ -79,3 +79,35 @@ def test_parquet_roundtrip(store):
     store.put("t.parquet", buf.getvalue())
     filas = [r for b in iter_batches(store, "t.parquet", batch_size=4) for r in b]
     assert [r["a"] for r in filas] == list(range(10))
+
+
+def test_open_seekable_lee_por_rangos(store):
+    store.put("f", b"0123456789")
+    with store.open_seekable("f") as f:
+        f.seek(-3, io.SEEK_END)
+        assert f.read() == b"789"
+    with pytest.raises(KeyError):
+        store.open_seekable("nada")
+
+
+def test_seekable_es_snapshot():
+    s = InMemoryObjectStore(overwrite=True)
+    s.put("k", b"abcdef")
+    f = s.open_seekable("k")
+    s.put("k", b"XXXXXX")
+    assert f.read() == b"abcdef"
+
+
+def test_parquet_solo_lee_los_rangos_necesarios():
+    pa = pytest.importorskip("pyarrow")
+    import pyarrow.parquet as pq
+    from urbanmove_shared.adapters.memory.s3_store import _InMemoryRangeReader
+    buf = io.BytesIO()
+    pq.write_table(pa.table({"a": list(range(200_000)), "b": [float(i) for i in range(200_000)]}),
+                   buf, row_group_size=20_000)
+    data = buf.getvalue()
+    reader = _InMemoryRangeReader(data)
+    cols = pq.ParquetFile(io.BufferedReader(reader, buffer_size=4096)).read_row_group(0, columns=["a"])
+    assert cols.num_rows == 20_000
+    leidos = sum(fin - ini for ini, fin in reader.reads)
+    assert leidos < len(data) // 2  # no se descargó el fichero entero

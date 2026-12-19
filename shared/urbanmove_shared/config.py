@@ -65,6 +65,8 @@ class Settings:
     resource_prefix: str      # p. ej. "um-texe-": evita choques entre las 4 cuentas
     backend: str = "memory"   # memory | aws (memory: tests y desarrollo sin AWS)
     data_bucket: str | None = None  # bucket S3 del datalake (solo backend aws)
+    metrics_namespace: str = "UrbanMove"  # namespace de CloudWatch para las métricas EMF
+    aws_max_retries: int = 4  # reintentos (además del 1.er intento) de los clientes boto3
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -75,6 +77,9 @@ class Settings:
         backend = env_str(env, "BACKEND", "memory").lower()
         if backend not in BACKENDS:
             raise ConfigError(f"BACKEND debe ser uno de {BACKENDS}")
+        max_retries = env_int(env, "AWS_MAX_RETRIES", 4)
+        if max_retries < 0:
+            raise ConfigError("AWS_MAX_RETRIES debe ser >= 0")
         return cls(
             service_name=env_str(env, "SERVICE_NAME", "unknown"),
             environment=env_str(env, "ENVIRONMENT", "local"),
@@ -84,4 +89,6 @@ class Settings:
             resource_prefix=env_str(env, "RESOURCE_PREFIX", "um-"),
             backend=backend,
             data_bucket=(env.get("DATA_BUCKET") or "").strip() or None,
+            metrics_namespace=env_str(env, "METRICS_NAMESPACE", "UrbanMove"),
+            aws_max_retries=max_retries,
         )

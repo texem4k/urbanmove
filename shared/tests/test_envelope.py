@@ -17,19 +17,19 @@ VALIDO = {
 }
 
 
-def test_ida_y_vuelta_json():
+def test_from_json():
     e = Envelope.from_dict(VALIDO)
     assert Envelope.from_json(e.to_json()) == e
 
 
-def test_lector_tolerante_ignora_campos_desconocidos():
+def test_reader_ignore_unknown_fields():
     e = Envelope.from_dict({**VALIDO, "campo_nuevo": 1, "schema_version": "1.7"})
     assert e.event_type == "RideFinished"
     assert not hasattr(e, "campo_nuevo")
 
 
 @pytest.mark.parametrize("campo", list(VALIDO))
-def test_falta_un_campo_obligatorio(campo):
+def test_required_missing_field(campo):
     malo = {k: v for k, v in VALIDO.items() if k != campo}
     with pytest.raises(EnvelopeError):
         Envelope.from_dict(malo)
@@ -45,25 +45,25 @@ def test_falta_un_campo_obligatorio(campo):
     {"event_type": "ride_finished"},
     {"data": [1, 2]},
 ])
-def test_valores_invalidos(cambio):
+def test_invalid_values(cambio):
     with pytest.raises(EnvelopeError):
         Envelope.from_dict({**VALIDO, **cambio})
 
 
-def test_json_roto_y_no_objeto():
+def test_broken_json_or_missing_json():
     with pytest.raises(EnvelopeError):
         Envelope.from_json("{no es json")
     with pytest.raises(EnvelopeError):
         Envelope.from_json("[1, 2]")
 
 
-def test_el_error_no_filtra_datos():
+def test_error_dont_filter_data():
     with pytest.raises(EnvelopeError) as e:
         Envelope.from_dict({**VALIDO, "event_id": "ana@x.com"})
     assert "ana@x.com" not in str(e.value)
 
 
-def test_new_event_hereda_correlation_id_y_fecha():
+def test_new_event_inherits_correlation_id_and_date():
     set_correlation_id("0b8f2c4a-7d1e-4f60-8a92-3c5d6e7f8a9b")
     e = new_event("RideStarted", "rides", {"ride_id": "r1"},
                   ahora=datetime(2026, 11, 20, 13, 30, 5, 999, tzinfo=timezone.utc))
@@ -72,7 +72,7 @@ def test_new_event_hereda_correlation_id_y_fecha():
     assert e.schema_version == "1.0"
 
 
-def test_new_event_valida_lo_que_crea():
+def test_new_event_valid_event():
     with pytest.raises(EnvelopeError):
         new_event("mal_tipo", "rides", {})
     with pytest.raises(EnvelopeError):
