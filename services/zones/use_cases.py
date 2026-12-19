@@ -2,7 +2,8 @@
 
 `ZoneUseCases` orquesta: carga la zona, aplica el cambio (la `Zone` valida sus
 invariantes al construirse), crea el evento y guarda todo junto con `save`.
-No sabe nada de HTTP ni de DynamoDB: recibe el repositorio por constructor.
+No sabe nada de HTTP ni de DynamoDB: recibe el repositorio y la consulta de
+ocupación por constructor.
 """
 from __future__ import annotations
 
@@ -10,23 +11,26 @@ from dataclasses import replace
 from uuid import UUID
 
 from domain.events import zone_created, zone_updated
-from domain.zone import Zone, ZoneInactive, ZoneNotFound
-from ports import ZoneRepository
+from domain.zone import CapacityBelowOccupancy, OperatingArea, Zone, ZoneInactive, ZoneNotFound
+from ports import ParkingOccupancy, ZoneRepository
 
 
 class ZoneUseCases:
-    def __init__(self, repository: ZoneRepository) -> None:
+    def __init__(self, repository: ZoneRepository, occupancy: ParkingOccupancy) -> None:
         self._repository = repository
+        self._occupancy = occupancy
 
-    def create_zone(self, name: str, capacity: int) -> Zone:
-        # TODO añadir parking_restrictions y operating_area cuando se modelen.
-        zone = Zone(name=name, capacity=capacity, active=True)
+    def create_zone(self, name: str, capacity: int, operating_area: OperatingArea) -> Zone:
+        zone = Zone(name=name, capacity=capacity, active=True, operating_area=operating_area)
         self._repository.save(zone, [zone_created(zone)])
         return zone
 
     def update_zone(self, zone_id: UUID, *, name: str | None = None, capacity: int | None = None) -> Zone:
-        """Cambia solo los campos indicados. Si nada cambia, no guarda ni emite evento."""
-        # TODO añadir parking_restrictions y operating_area cuando se modelen.
+        """Cambia solo los campos indicados. Si nada cambia, no guarda ni emite evento.
+
+        El área de operación no se puede cambiar: para moverla, baja y zona nueva.
+        Si la capacidad baja, se consulta lo aparcado y se rechaza el cambio si no cabe.
+        """
         zone = self._load(zone_id)
         if not zone.active:
             raise ZoneInactive(f"la zona {zone_id} está dada de baja")
@@ -40,6 +44,8 @@ class ZoneUseCases:
 
         if updated == zone:
             return zone
+        if updated.capacity < zone.capacity:
+            self._check_fits(updated)
         self._repository.save(updated, [zone_updated(updated)])
         return updated
 
@@ -55,6 +61,14 @@ class ZoneUseCases:
         deactivated = replace(zone, active=False)
         self._repository.save(deactivated, [zone_updated(deactivated)])
         return deactivated
+
+    def _check_fits(self, zone: Zone) -> None:
+        """Lanza CapacityBelowOccupancy si lo aparcado no cabe con la capacidad de `zone`.
+        Si la ocupación no se puede consultar, OccupancyUnavailable sale tal cual."""
+        parked = self._occupancy.parked_by_type(zone.id)
+        motivos = zone.parking_restrictions.violations(parked)
+        if motivos:
+            raise CapacityBelowOccupancy("; ".join(motivos))
 
     def _load(self, zone_id: UUID) -> Zone:
         zone = self._repository.get(zone_id)

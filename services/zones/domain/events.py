@@ -24,11 +24,17 @@ def zone_data(zone: Zone) -> dict[str, Any]:
         "name": zone.name,
         "capacity": zone.capacity,
         "active": zone.active,
-        # TODO "parking_restrictions": {"allowed_vehicle_types": [...]}, con la lista
-        #   ordenada para que el JSON sea estable. Si la capacidad pasa a ser por tipo,
-        #   iría aquí dentro y "capacity" desaparecería del nivel superior.
-        # TODO "operating_area": {"lat": ..., "lon": ..., "radius_m": ...}. En el evento
-        #   van como números JSON; el adaptador de DynamoDB tendrá que usar Decimal.
+        # x = longitud, y = latitud (grados); radio en metros. En el evento van como
+        # números JSON; el adaptador de DynamoDB tendrá que usar Decimal.
+        "operating_area": {
+            "x": zone.operating_area.x,
+            "y": zone.operating_area.y,
+            "radius_m": zone.operating_area.radius_m,
+        },
+        # Ya calculado (60 % de la capacidad, hacia arriba) para que nadie repita la cuenta.
+        "parking_restrictions": {
+            "max_per_vehicle_type": zone.parking_restrictions.max_per_vehicle_type,
+        },
     }
 
 

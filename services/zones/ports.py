@@ -9,7 +9,20 @@ from uuid import UUID
 
 from urbanmove_shared.envelope import Envelope
 
-from domain.zone import Zone
+from domain.zone import VehicleType, Zone
+
+
+class OccupancyUnavailable(Exception):
+    """No se ha podido consultar la ocupación (por ejemplo, Disponibilidad no responde)."""
+
+
+@runtime_checkable
+class ParkingOccupancy(Protocol):
+    def parked_by_type(self, zone_id: UUID) -> dict[VehicleType, int]:
+        """Vehículos aparcados en la zona por tipo: los que están AVAILABLE, RESERVED o
+        LOW_BATTERY. Un tipo sin vehículos puede faltar. Lo calcula Disponibilidad;
+        lanza OccupancyUnavailable si no se puede consultar."""
+        ...
 
 
 @runtime_checkable

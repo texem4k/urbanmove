@@ -12,8 +12,15 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 from urbanmove_shared.logging import new_correlation_id, set_correlation_id
 
-from domain.zone import InvalidZone, Zone, ZoneInactive, ZoneNotFound
-from ports import ZoneRepository
+from domain.zone import (
+    CapacityBelowOccupancy,
+    InvalidZone,
+    OperatingArea,
+    Zone,
+    ZoneInactive,
+    ZoneNotFound,
+)
+from ports import OccupancyUnavailable, ParkingOccupancy, ZoneRepository
 from use_cases import ZoneUseCases
 
 CORRELATION_HEADER = "X-Correlation-Id"
@@ -23,18 +30,41 @@ CORRELATION_HEADER = "X-Correlation-Id"
 _ENTRADA = ConfigDict(strict=True, extra="forbid")
 
 
+class OperatingAreaIn(BaseModel):
+    """x = longitud, y = latitud (grados); radio en metros. Los rangos los valida el dominio."""
+
+    model_config = _ENTRADA
+    x: float
+    y: float
+    radius_m: float
+
+
 class ZoneIn(BaseModel):
     model_config = _ENTRADA
     name: str
     capacity: int
+    operating_area: OperatingAreaIn
 
 
 class ZonePatch(BaseModel):
-    """Campo ausente o null = no cambiar (semántica de `update_zone`)."""
+    """Campo ausente o null = no cambiar (semántica de `update_zone`).
+
+    Sin operating_area: el área no se puede cambiar, y por extra="forbid" enviarla da 422.
+    """
 
     model_config = _ENTRADA
     name: str | None = None
     capacity: int | None = None
+
+
+class OperatingAreaOut(BaseModel):
+    x: float
+    y: float
+    radius_m: float
+
+
+class ParkingRestrictionsOut(BaseModel):
+    max_per_vehicle_type: int
 
 
 class ZoneOut(BaseModel):
@@ -42,10 +72,18 @@ class ZoneOut(BaseModel):
     name: str
     capacity: int
     active: bool
+    operating_area: OperatingAreaOut
+    parking_restrictions: ParkingRestrictionsOut
 
     @classmethod
     def from_zone(cls, zone: Zone) -> "ZoneOut":
-        return cls(id=str(zone.id), name=zone.name, capacity=zone.capacity, active=zone.active)
+        area = zone.operating_area
+        return cls(
+            id=str(zone.id), name=zone.name, capacity=zone.capacity, active=zone.active,
+            operating_area=OperatingAreaOut(x=area.x, y=area.y, radius_m=area.radius_m),
+            parking_restrictions=ParkingRestrictionsOut(
+                max_per_vehicle_type=zone.parking_restrictions.max_per_vehicle_type),
+        )
 
 
 def _canonical_uuid(valor: str | None) -> str | None:
@@ -58,12 +96,14 @@ def _canonical_uuid(valor: str | None) -> str | None:
         return None
 
 
-def create_app(repository: ZoneRepository) -> FastAPI:
-    # TODO arranque (uvicorn): cablear el repositorio concreto cuando exista el adaptador.
+def create_app(repository: ZoneRepository, occupancy: ParkingOccupancy) -> FastAPI:
+    # TODO arranque (uvicorn): cablear el repositorio concreto cuando exista el adaptador,
+    #   y la ocupación con un adaptador HTTP a GET /availability/zones/{id} cuando exista
+    #   Disponibilidad.
     # TODO autenticación: JWT y roles cuando A/C tengan la validación; previsto que
     #   crear y modificar sea solo admin.
     app = FastAPI(title="UrbanMove - Zonas")
-    use_cases = ZoneUseCases(repository)
+    use_cases = ZoneUseCases(repository, occupancy)
 
     @app.middleware("http")
     async def correlation_id_middleware(request: Request, call_next):
@@ -87,6 +127,15 @@ def create_app(repository: ZoneRepository) -> FastAPI:
     async def _zone_inactive(request: Request, exc: ZoneInactive) -> JSONResponse:
         return JSONResponse(status_code=409, content={"detail": str(exc)})
 
+    @app.exception_handler(CapacityBelowOccupancy)
+    async def _capacity_below_occupancy(request: Request, exc: CapacityBelowOccupancy) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    @app.exception_handler(OccupancyUnavailable)
+    async def _occupancy_unavailable(request: Request, exc: OccupancyUnavailable) -> JSONResponse:
+        # Sin saber lo aparcado no se baja la capacidad: mejor no cambiar nada.
+        return JSONResponse(status_code=503, content={"detail": "no se ha podido consultar la ocupación de la zona"})
+
     # --- Endpoints ---
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -94,7 +143,9 @@ def create_app(repository: ZoneRepository) -> FastAPI:
 
     @app.post("/zones", status_code=201, response_model=ZoneOut)
     def create_zone(body: ZoneIn, response: Response) -> ZoneOut:
-        zone = use_cases.create_zone(body.name, body.capacity)
+        area = OperatingArea(x=body.operating_area.x, y=body.operating_area.y,
+                             radius_m=body.operating_area.radius_m)
+        zone = use_cases.create_zone(body.name, body.capacity, area)
         response.headers["Location"] = f"/zones/{zone.id}"
         return ZoneOut.from_zone(zone)
 
