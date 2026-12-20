@@ -3,7 +3,6 @@
 `transact_write` aplica todas las operaciones o ninguna, igual que DynamoDB: si una condición
 falla se lanza `TransactionCanceled` y no se escribe nada (tampoco el outbox).
 Cada escritura genera un registro en `stream` con el formato de Streams (INSERT/MODIFY/REMOVE).
-Es segura con varios hilos (FastAPI atiende los endpoints síncronos en varios).
 """
 from __future__ import annotations
 
@@ -15,11 +14,25 @@ from urbanmove_shared.ports import EventPublisher
 from urbanmove_shared.transactions import (ConditionCheck, Delete, Operation, Put, TransactionCanceled,
                                            Update, key_of)
 
+MAX_OPERACIONES = 100  # límite de TransactWriteItems
+
+
+def _numero_valido(n: int) -> bool:
+    """DynamoDB guarda hasta 38 cifras significativas y magnitudes por debajo de 10^126."""
+    return abs(n) < 10 ** 126 and len(str(abs(n)).rstrip("0")) <= 38
+
 
 class InMemoryTransactionalTable:
+    """Tabla transaccional para tests y desarrollo sin AWS.
+
+    `transact_write` y `get` se pueden llamar desde varios hilos (FastAPI atiende los endpoints
+    síncronos en varios). `items` y `stream` se leen sin candado: son solo para inspeccionar en tests.
+
+    `publisher`: si se da, publica cada evento del outbox al confirmar su transacción, como
+    DynamoDB Streams + `outbox-relay` en AWS. Sin él, los eventos solo quedan en la tabla.
+    """
+
     def __init__(self, publisher: EventPublisher | None = None) -> None:
-        """`publisher`: si se da, publica cada evento del outbox al confirmar su transacción,
-        como DynamoDB Streams + `outbox-relay` en AWS. Sin él, los eventos solo quedan en la tabla."""
         self.items: dict[tuple[str, str], dict[str, Any]] = {}
         self.stream: list[dict[str, Any]] = []
         self._seq = 0
@@ -27,21 +40,34 @@ class InMemoryTransactionalTable:
         self._lock = Lock()
 
     @staticmethod
-    def _validar_tipos(op: Operation) -> None:
-        """Solo str/int (como dice `transactions.py`): lo que se guarda aquí debe poder guardarse
-        igual en DynamoDB. `bool` se rechaza aunque sea subclase de int."""
+    def _validar(op: Operation) -> None:
+        """Rechaza con ValueError lo que DynamoDB rechazaría o guardaría distinto de como se escribió.
+
+        Solo str/int exactos (como dice `transactions.py`): ni `bool` ni subclases como un `Enum`,
+        que se leerían de vuelta con otro tipo. Claves de texto no vacías, que un `Update` no puede
+        cambiar, y números de como mucho 38 cifras significativas.
+        """
         if isinstance(op, Put):
-            valores = op.item
+            if "PK" not in op.item or "SK" not in op.item:
+                raise ValueError("el ítem de un Put debe tener PK y SK")
+            grupos = [op.item]
         elif isinstance(op, Update):
-            valores = {**op.set, **op.expect}
+            if not op.set:
+                raise ValueError("un Update debe cambiar al menos un atributo")
+            if "PK" in op.set or "SK" in op.set:
+                raise ValueError("un Update no puede cambiar PK ni SK")
+            grupos = [op.set, op.expect]
         else:
-            valores = op.expect
-        for nombre, valor in valores.items():
-            if isinstance(valor, bool) or not isinstance(valor, (str, int)):
-                raise ValueError(f"el atributo '{nombre}' debe ser str o int, no {type(valor).__name__}")
+            grupos = [op.expect]
         pk, sk = key_of(op)
-        if not isinstance(pk, str) or not isinstance(sk, str):
-            raise ValueError("PK y SK deben ser str")
+        if type(pk) is not str or type(sk) is not str or not pk or not sk:
+            raise ValueError("PK y SK deben ser str no vacíos")
+        for valores in grupos:
+            for nombre, valor in valores.items():
+                if type(valor) not in (str, int):
+                    raise ValueError(f"el atributo '{nombre}' debe ser str o int, no {type(valor).__name__}")
+                if type(valor) is int and not _numero_valido(valor):
+                    raise ValueError(f"el atributo '{nombre}' no cabe en un número de DynamoDB")
 
     @staticmethod
     def _cumple(actual: dict[str, Any] | None, existe: bool | None, expect: dict[str, Any]) -> bool:
@@ -74,8 +100,10 @@ class InMemoryTransactionalTable:
     def transact_write(self, ops: list[Operation]) -> None:
         if not ops:
             raise ValueError("una transacción necesita al menos una operación")
+        if len(ops) > MAX_OPERACIONES:
+            raise ValueError(f"DynamoDB admite como mucho {MAX_OPERACIONES} operaciones por transacción")
         for op in ops:
-            self._validar_tipos(op)
+            self._validar(op)
         claves = [key_of(op) for op in ops]
         if len(set(claves)) != len(claves):
             raise ValueError("DynamoDB rechaza dos operaciones sobre el mismo ítem en una transacción")
