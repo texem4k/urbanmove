@@ -85,6 +85,26 @@ class Clock(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class Actor:
+    """Quién hace una petición, según su token. Qué puede hacer cada rol lo decide cada servicio."""
+    user_ref: str
+    role: str
+    auth_time: datetime  # cuándo se introdujo la contraseña; renovar el token no lo cambia
+
+
+class InvalidToken(Exception):
+    """El token falta o no es válido. En una API corresponde a un 401."""
+    code = "invalid_token"
+
+
+@runtime_checkable
+class TokenVerifier(Protocol):
+    def verify_access(self, token: str) -> Actor:
+        """Lanza InvalidToken si el token no es un access token válido."""
+        ...
+
+
 @runtime_checkable
 class ProcessedEvents(Protocol):
     """Registro de eventos procesados. La entrega es at-least-once: hay que deduplicar.
