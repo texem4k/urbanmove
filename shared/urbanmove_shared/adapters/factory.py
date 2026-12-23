@@ -9,6 +9,7 @@ from __future__ import annotations
 from urbanmove_shared.config import ConfigError, Settings, env_str
 from urbanmove_shared.ports import (Clock, EventConsumer, EventPublisher, MetricsSink,
                                     ObjectStore, SecretStore)
+from urbanmove_shared.transactions import TransactionalTable
 
 # Reintentos: con AWS los hace boto3 (ver `_boto_client`); en memoria no hay fallos pasajeros.
 
@@ -16,6 +17,7 @@ _MEMORY_BUS = None
 _MEMORY_STORE = None
 _MEMORY_METRICS = None
 _MEMORY_SECRETS = None
+_MEMORY_TABLES: dict = {}
 
 
 def _memory_bus():
@@ -27,12 +29,13 @@ def _memory_bus():
 
 
 def reset_memory_bus() -> None:
-    """Para tests: empieza con un bus y un object store vacíos."""
+    """Para tests: empieza con bus, object store, métricas, secretos y tablas vacíos."""
     global _MEMORY_BUS, _MEMORY_STORE, _MEMORY_METRICS, _MEMORY_SECRETS
     _MEMORY_BUS = None
     _MEMORY_STORE = None
     _MEMORY_METRICS = None
     _MEMORY_SECRETS = None
+    _MEMORY_TABLES.clear()
 
 
 def _boto_client(settings: Settings, servicio: str):
@@ -71,6 +74,22 @@ def build_publisher(settings: Settings) -> EventPublisher:
     from urbanmove_shared.outbox import TOPICOS
     arns = {t: env_str(os.environ, f"SNS_TOPIC_ARN_{t.upper()}") for t in TOPICOS}
     return SnsPublisher(_boto_client(settings, "sns"), arns)
+
+
+def build_transactional_table(settings: Settings, table_name: str) -> TransactionalTable:
+    """`table_name`: el nombre completo que Terraform pasa al servicio (p. ej. en `TABLE_NAME`).
+
+    En memoria, una tabla por nombre que publica su outbox en el bus de la factory, como
+    DynamoDB Streams + `outbox-relay`: así `build_consumer` recibe los eventos."""
+    if not table_name:
+        raise ConfigError("Falta el nombre de la tabla")
+    if settings.backend == "memory":
+        if table_name not in _MEMORY_TABLES:
+            from .memory.outbox_table import InMemoryTransactionalTable
+            _MEMORY_TABLES[table_name] = InMemoryTransactionalTable(publisher=_memory_bus())
+        return _MEMORY_TABLES[table_name]
+    from .aws.dynamodb_table import DynamoTransactionalTable
+    return DynamoTransactionalTable(_boto_client(settings, "dynamodb"), table_name)
 
 
 def build_object_store(settings: Settings) -> ObjectStore:
