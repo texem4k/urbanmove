@@ -12,7 +12,8 @@ dependencies = []
 [project.optional-dependencies]
 aws = ["boto3>=1.35"]
 parquet = ["pyarrow>=15"]
-test = ["pytest>=8", "moto[s3,dynamodb,sns]>=5", "boto3>=1.35", "pyarrow>=15"]
+web = ["PyJWT>=2.8", "starlette>=0.37"]  # validación de tokens y middleware de los servicios FastAPI
+test = ["pytest>=8", "moto[s3,dynamodb,sns]>=5", "boto3>=1.35", "pyarrow>=15", "PyJWT>=2.8", "starlette>=0.37"]
 
 [tool.setuptools.packages.find]
 include = ["urbanmove_shared*"]
