@@ -18,7 +18,11 @@ transact_with_event(tabla, [
     Put({"PK": "LOCK#v1", "SK": "LOCK"}, if_not_exists=True),
 ], "domain", new_event("ReservationCreated", "reservations", {...}), ahora)
 ```
-Operaciones disponibles: `Put`, `Update` (con `expect` para validar el estado actual), `Delete` y `ConditionCheck`. `tabla` es `DynamoTransactionalTable` (AWS) o `InMemoryTransactionalTable` (tests). Máximo 100 operaciones y un ítem no puede aparecer dos veces.
+Operaciones disponibles: `Put`, `Update` (con `expect` para validar el estado actual), `Delete` y `ConditionCheck`. Máximo 100 operaciones y un ítem no puede aparecer dos veces.
+
+- **Obtener la tabla:** `build_transactional_table(settings, nombre_tabla)` de `shared/urbanmove_shared/adapters/factory.py`. Con `BACKEND=memory` devuelve una `InMemoryTransactionalTable` por nombre que publica su outbox en el bus de la factory (lo que en AWS hacen Streams + `outbox-relay`); con `BACKEND=aws`, `DynamoTransactionalTable`. En tests se puede crear `InMemoryTransactionalTable()` directamente; con `publisher=` publica el outbox al confirmar, sin él los eventos solo quedan en la tabla.
+- **Leer:** `tabla.get(pk, sk)` devuelve el ítem o `None`. Es una lectura consistente (ve siempre la última escritura) y devuelve una copia con valores `str`/`int`, nunca `Decimal`.
+- **Solo `str` e `int`.** Ni `None`, ni `bool`, ni `float`, ni listas o dicts: guarda fechas en ISO 8601 y estructuras como texto JSON. La tabla en memoria rechaza otros tipos con `ValueError`: DynamoDB los guardaría con otro tipo (`bool`, `NULL`, números como `Decimal`) y lo leído ya no sería igual a lo escrito.
 
 #### Reglas para los consumidores (orden)
 - No asumas que `ReservationCreated` llega antes que `ReservationConfirmed`.
