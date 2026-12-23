@@ -23,9 +23,12 @@ class OrderAlreadyOpen(MaintenanceError):
         self.order_id = order_id
 
 
-class OrderNotEditable(MaintenanceError):
-    """El trabajo de la orden ya terminó: no admite más tareas."""
-    code = "order_not_editable"
+class InvalidTransition(MaintenanceError):
+    """La orden no está en el estado que necesita la acción (plan §4). Repetirla no sirve."""
+    code = "invalid_order_status"
+
+    def __init__(self, actual: str, necesario: str) -> None:
+        super().__init__(f"la orden está en {actual} y esta acción necesita {necesario}")
 
 
 class ConcurrentUpdate(MaintenanceError):

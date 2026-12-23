@@ -1,0 +1,34 @@
+"""Puertos propios de Mantenimiento. Los comunes (Clock, TokenVerifier...) están en `shared/`."""
+from __future__ import annotations
+
+from typing import Protocol
+
+from services.maintenance.domain.model import Order, OrderPage, OrderStatus
+from urbanmove_shared.envelope import Envelope
+
+
+class MaintenanceRepository(Protocol):
+    def create_order(self, order: Order, event: Envelope) -> None:
+        """Guarda la orden y su evento de forma atómica (outbox).
+
+        Lanza OrderAlreadyOpen si el vehículo ya tiene una orden abierta, o ConcurrentUpdate si
+        choca con otra escritura en curso.
+        """
+        ...
+
+    def save_transition(self, order: Order, previous: OrderStatus, event: Envelope) -> None:
+        """Guarda la orden en su nuevo estado y su evento, de forma atómica.
+
+        Si el nuevo estado es RETURNED, libera el vehículo para una orden nueva.
+        Lanza ConcurrentUpdate si el estado guardado ya no es `previous`.
+        """
+        ...
+
+    def find_order(self, order_id: str) -> Order | None:
+        """Ve siempre la última escritura."""
+        ...
+
+    def list_orders(self, status: OrderStatus | None, vehicle_id: str | None, limit: int,
+                    cursor: str | None) -> OrderPage:
+        """De la más reciente a la más antigua. Puede tardar un instante en reflejar una escritura."""
+        ...

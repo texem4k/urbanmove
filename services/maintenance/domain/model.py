@@ -18,15 +18,16 @@ class OrderReason(str, Enum):
 
 
 class OrderStatus(str, Enum):
-    """Ciclo del plan (§4). Por ahora las órdenes solo se crean: faltan las transiciones."""
+    """Ciclo de la orden. Cada paso es un endpoint y un evento; entre paréntesis, el estado del vehículo (plan §4).
+
+    CREATED -> WITHDRAWN (WITHDRAWN) -> IN_PROGRESS (CHARGING o REPAIRING)
+            -> COMPLETED (READY_FOR_SERVICE) -> RETURNED (AVAILABLE)
+    """
     CREATED = "CREATED"
     WITHDRAWN = "WITHDRAWN"      # el vehículo ya no está disponible
-    IN_PROGRESS = "IN_PROGRESS"  # hay una tarea empezada
-    COMPLETED = "COMPLETED"      # trabajo terminado, pendiente de volver al servicio
+    IN_PROGRESS = "IN_PROGRESS"  # la tarea está empezada
+    COMPLETED = "COMPLETED"      # tarea terminada, pendiente de volver al servicio
     RETURNED = "RETURNED"        # el vehículo vuelve a estar disponible; la orden se cierra
-
-
-ADMITEN_TAREAS = frozenset({OrderStatus.CREATED, OrderStatus.WITHDRAWN, OrderStatus.IN_PROGRESS})
 
 
 class TaskKind(str, Enum):
@@ -36,9 +37,20 @@ class TaskKind(str, Enum):
 
 
 class TaskStatus(str, Enum):
-    PENDING = "PENDING"
     IN_PROGRESS = "IN_PROGRESS"
     COMPLETED = "COMPLETED"
+
+
+@dataclass(frozen=True)
+class Task:
+    """Lo que se le hace al vehículo. Una por orden: la tabla de estados del plan no encadena tareas."""
+    task_id: str
+    kind: TaskKind
+    status: TaskStatus
+    started_by: str
+    started_at: datetime
+    completed_at: datetime | None = None
+    description: str | None = None
 
 
 @dataclass(frozen=True)
@@ -53,17 +65,8 @@ class Order:
     created_at: datetime
     updated_at: datetime
     description: str | None = None
+    task: Task | None = None
 
-
-@dataclass(frozen=True)
-class Task:
-    task_id: str
-    order_id: str
-    kind: TaskKind
-    status: TaskStatus
-    created_by: str
-    created_at: datetime
-    description: str | None = None
 
 
 @dataclass(frozen=True)

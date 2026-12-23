@@ -39,3 +39,15 @@ Los de `interactions` (`AvailabilitySearched`, `VehicleTelemetryReceived`, `Rese
 - Variables de la Lambda: `BACKEND=aws`, `SNS_TOPIC_ARN_DOMAIN`, `SNS_TOPIC_ARN_INTERACTIONS`, `SNS_TOPIC_ARN_PLATFORM`.
 - Permisos: `sns:Publish` en los tres tópicos y lectura del stream.
 - Métricas: `OutboxPublished`, `OutboxPublishFailed`, `OutboxPoisoned` (ítem corrupto omitido).
+
+### Autenticación y middleware de los servicios
+Cada servicio valida el token de Identidad en local con las piezas de `shared`; no hay que copiarlas. Requieren `pip install -e "shared[web]"`.
+```python
+tokens = JwtTokenVerifier(clave, clock)        # urbanmove_shared.adapters.jwt_verifier
+actor = tokens.verify_access(token)            # Actor(user_ref, role, auth_time) o InvalidToken -> 401
+app.add_middleware(BodyLimit)                  # urbanmove_shared.middleware
+app.add_middleware(CorrelationId)              # el último añadido es el más externo
+```
+- Qué puede hacer cada rol lo decide cada servicio, no `shared`.
+- `CorrelationId` llama a `set_correlation_id` al empezar cada petición. Desde ahí, los logs y `new_event` usan ese id sin pasárselo.
+- Ejemplo completo: `services/maintenance/api.py`.
