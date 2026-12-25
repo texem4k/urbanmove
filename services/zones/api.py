@@ -98,8 +98,8 @@ def _canonical_uuid(valor: str | None) -> str | None:
 
 def create_app(repository: ZoneRepository, occupancy: ParkingOccupancy) -> FastAPI:
     # TODO arranque (uvicorn): cablear el repositorio concreto cuando exista el adaptador,
-    #   y la ocupación con un adaptador HTTP a GET /availability/zones/{id} cuando exista
-    #   Disponibilidad.
+    #   y la ocupación con un adaptador HTTP a GET /availability/zones/{id}/parking (la ruta
+    #   sin /parking cuenta como demanda).
     # TODO autenticación: JWT y roles cuando A/C tengan la validación; previsto que
     #   crear y modificar sea solo admin.
     app = FastAPI(title="UrbanMove - Zonas")
