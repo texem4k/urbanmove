@@ -3,18 +3,20 @@
 Los dos guardan los mismos ítems con las mismas operaciones de `shared/`; solo cambia cómo listan.
 
 | PK                  | SK    | Qué es                                                     |
-| ORDER#<order_id>    | META  | La orden, con su tarea en los atributos `task_*`           |
+| ORDER#<order_id>    | META  | La orden, con su tarea en `task` como texto JSON           |
 | LOCK#<vehicle_id>   | LOCK  | Cerrojo: existe mientras el vehículo tenga una orden abierta |
 
 Solo las órdenes llevan `entity` y `list_key`, que son las claves de los listados.
 """
 from __future__ import annotations
 
+import json
+from dataclasses import asdict
 from datetime import datetime
 
 from services.maintenance.domain.errors import ConcurrentUpdate, OrderAlreadyOpen
 from services.maintenance.domain.model import (Order, OrderPage, OrderReason, OrderStatus, Task, TaskKind,
-                                               TaskStatus, VehicleType, cursor_of)
+                                               TaskResult, TaskStatus, VehicleType, cursor_of)
 from urbanmove_shared.envelope import Envelope
 from urbanmove_shared.outbox import transact_with_event
 from urbanmove_shared.ports import TOPIC_DOMAIN
@@ -42,15 +44,22 @@ class TableRepository:
                 raise ConcurrentUpdate("otra petición se cruzó con esta; repítela") from None
             raise OrderAlreadyOpen(existente["order_id"]) from None
 
-    def save_transition(self, order: Order, previous: OrderStatus, event: Envelope) -> None:
+    def save_transition(self, order: Order, previous: Order, event: Envelope | None = None) -> None:
         cambios = {k: v for k, v in order_item(order).items() if k not in _INMUTABLES}
-        ops = [Update(f"ORDER#{order.order_id}", "META", cambios, expect={"status": previous.value})]
+        esperado = {"status": previous.status.value}
+        if previous.task is not None:
+            # También la tarea: una verificación fallida o el paso a reparación no cambian el estado.
+            esperado["task"] = _task_json(previous.task)
+        ops = [Update(f"ORDER#{order.order_id}", "META", cambios, expect=esperado)]
         if order.status is OrderStatus.RETURNED:
             ops.append(Delete(f"LOCK#{order.vehicle_id}", "LOCK", must_exist=True, expect={"order_id": order.order_id}))
         try:
-            transact_with_event(self._tx, ops, TOPIC_DOMAIN, event, order.updated_at)
+            if event is None:
+                self._tx.transact_write(ops)
+            else:
+                transact_with_event(self._tx, ops, TOPIC_DOMAIN, event, order.updated_at)
         except TransactionCanceled:
-            raise ConcurrentUpdate("la orden cambió mientras se procesaba la petición; repítela") from None
+            raise ConcurrentUpdate("la orden cambió mientras se procesaba la petición; consúltala antes de repetirla") from None
 
     def find_order(self, order_id: str) -> Order | None:
         item = self._tx.get(f"ORDER#{order_id}", "META")
@@ -69,26 +78,33 @@ def order_item(order: Order) -> dict[str, str]:
             "order_id": order.order_id, "vehicle_id": order.vehicle_id, "vehicle_type": order.vehicle_type.value,
             "zone_id": order.zone_id, "reason": order.reason.value, "status": order.status.value,
             "created_by": order.created_by, "created_at": order.created_at.isoformat(),
-            "updated_at": order.updated_at.isoformat(), "description": order.description}
-    task = order.task
-    if task is not None:
-        item |= {"task_id": task.task_id, "task_kind": task.kind.value, "task_status": task.status.value,
-                 "task_started_by": task.started_by, "task_started_at": task.started_at.isoformat(),
-                 "task_completed_at": task.completed_at.isoformat() if task.completed_at else None,
-                 "task_description": task.description}
+            "updated_at": order.updated_at.isoformat(), "description": order.description,
+            "task": _task_json(order.task) if order.task else None, "withdrawn_by": order.withdrawn_by,
+            "completed_by": order.completed_by, "returned_by": order.returned_by}
     return {k: v for k, v in item.items() if v is not None}
 
 
 def to_order(item: dict[str, str]) -> Order:
-    task = None
-    if "task_id" in item:
-        completed_at = item.get("task_completed_at")
-        task = Task(task_id=item["task_id"], kind=TaskKind(item["task_kind"]), status=TaskStatus(item["task_status"]),
-                    started_by=item["task_started_by"], started_at=datetime.fromisoformat(item["task_started_at"]),
-                    completed_at=datetime.fromisoformat(completed_at) if completed_at else None,
-                    description=item.get("task_description"))
     return Order(
         order_id=item["order_id"], vehicle_id=item["vehicle_id"], vehicle_type=VehicleType(item["vehicle_type"]),
         zone_id=item["zone_id"], reason=OrderReason(item["reason"]), status=OrderStatus(item["status"]),
         created_by=item["created_by"], created_at=datetime.fromisoformat(item["created_at"]),
-        updated_at=datetime.fromisoformat(item["updated_at"]), description=item.get("description"), task=task)
+        updated_at=datetime.fromisoformat(item["updated_at"]), description=item.get("description"),
+        task=_to_task(item["task"]) if "task" in item else None, withdrawn_by=item.get("withdrawn_by"),
+        completed_by=item.get("completed_by"), returned_by=item.get("returned_by"))
+
+
+def _task_json(task: Task) -> str:
+    """En un solo atributo, para que al guardarla no queden datos de la anterior. La misma tarea da siempre
+    el mismo texto."""
+    return json.dumps(asdict(task), default=datetime.isoformat, ensure_ascii=False)
+
+
+def _to_task(texto: str) -> Task:
+    datos = json.loads(texto)
+    completed_at, result = datos["completed_at"], datos["result"]
+    return Task(**datos | {
+        "kind": TaskKind(datos["kind"]), "status": TaskStatus(datos["status"]),
+        "started_at": datetime.fromisoformat(datos["started_at"]),
+        "completed_at": datetime.fromisoformat(completed_at) if completed_at else None,
+        "result": TaskResult(result) if result else None})

@@ -44,7 +44,7 @@ Los de `interactions` (`AvailabilitySearched`, `VehicleTelemetryReceived`, `Rese
 Cada servicio valida el token de Identidad en local con las piezas de `shared`; no hay que copiarlas. Requieren `pip install -e "shared[web]"`.
 ```python
 tokens = JwtTokenVerifier(clave, clock)        # urbanmove_shared.adapters.jwt_verifier
-actor = tokens.verify_access(token)            # Actor(user_ref, role, auth_time) o InvalidToken -> 401
+actor = tokens.verify_access(token)            # Actor(user_ref, role, auth_time, access_token) o InvalidToken -> 401
 app.add_middleware(BodyLimit)                  # urbanmove_shared.middleware
 app.add_middleware(CorrelationId)              # el último añadido es el más externo
 ```

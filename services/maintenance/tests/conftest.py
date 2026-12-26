@@ -9,6 +9,7 @@ from moto import mock_aws
 
 from services.maintenance.adapters.aws.dynamodb_repository import DynamoMaintenanceRepository
 from services.maintenance.adapters.memory.memory_repository import InMemoryMaintenanceRepository
+from services.maintenance.adapters.memory.memory_vehicles import InMemoryVehicleStatus
 from services.maintenance.api import create_app
 from services.maintenance.domain.service import MaintenanceService
 from urbanmove_shared.adapters.jwt_verifier import JwtTokenVerifier
@@ -64,8 +65,9 @@ def ctx(request):
             items = client.scan(TableName=TABLA)["Items"]
             eventos = [Envelope.from_json(i["envelope"]["S"]) for i in items if i["PK"]["S"].startswith("OUTBOX#")]
             return sorted(eventos, key=lambda e: e.timestamp)  # `scan` no los devuelve en orden
-    return SimpleNamespace(clock=clock, repository=repository, events=events,
-                           service=MaintenanceService(repository, clock))
+    vehicles = InMemoryVehicleStatus()
+    return SimpleNamespace(clock=clock, repository=repository, events=events, vehicles=vehicles,
+                           service=MaintenanceService(repository, vehicles, clock))
 
 
 @pytest.fixture

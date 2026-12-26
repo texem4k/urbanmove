@@ -37,4 +37,5 @@ class JwtTokenVerifier:
         if claims.get("type") != "access" or claims["exp"] <= self._clock.now().timestamp():
             raise InvalidToken("token no válido")
         return Actor(user_ref=claims["sub"], role=claims["role"],
-                     auth_time=datetime.fromtimestamp(claims["auth_time"], timezone.utc))
+                     auth_time=datetime.fromtimestamp(claims["auth_time"], timezone.utc),
+                     access_token=token)

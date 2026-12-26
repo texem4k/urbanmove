@@ -12,16 +12,19 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
-from services.maintenance.domain.errors import (ConcurrentUpdate, Forbidden, InvalidTransition, MaintenanceError,
-                                                OrderAlreadyOpen, OrderNotFound)
-from services.maintenance.domain.model import OrderReason, OrderStatus, TaskKind, TaskStatus, VehicleType
+from services.maintenance.domain.errors import (AvailabilityUnavailable, ConcurrentUpdate, Forbidden, InvalidTransition,
+                                                MaintenanceError, OrderAlreadyOpen, OrderNotFound, RepairNotAllowed,
+                                                TaskChanged, VehicleNotFound, VehicleNotWithdrawable)
+from services.maintenance.domain.model import (CURSOR_PATTERN, OrderReason, OrderStatus, TaskKind, TaskResult,
+                                               TaskStatus, VehicleType)
 from services.maintenance.domain.service import MaintenanceService
 from urbanmove_shared.logging import get_correlation_id, get_logger
 from urbanmove_shared.middleware import CORRELATION_HEADER, BodyLimit, CorrelationId
 from urbanmove_shared.ports import Actor, InvalidToken, TokenVerifier
 
-_ESTADOS = {OrderNotFound: 404, OrderAlreadyOpen: 409, InvalidTransition: 409, ConcurrentUpdate: 409,
-            Forbidden: 403}
+_ESTADOS = {OrderNotFound: 404, VehicleNotFound: 404, OrderAlreadyOpen: 409, InvalidTransition: 409,
+            ConcurrentUpdate: 409, VehicleNotWithdrawable: 409, TaskChanged: 409, RepairNotAllowed: 409,
+            Forbidden: 403, AvailabilityUnavailable: 503}
 logger = get_logger(__name__)
 
 
@@ -34,8 +37,9 @@ def _codificable(texto: str) -> str:
     return texto
 
 
-# Sin `#`, que es el separador de las claves de DynamoDB.
-Identificador = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:-]{1,64}$")]
+# Sin `#`, que es el separador de las claves de DynamoDB. No empieza por punto: `..` cambiaría la ruta
+# al consultar el vehículo en Disponibilidad.
+Identificador = Annotated[str, Field(pattern=r"^[A-Za-z0-9_:-][A-Za-z0-9._:-]{0,63}$")]
 Descripcion = Annotated[str, Field(min_length=1, max_length=500), AfterValidator(_codificable)]
 
 
@@ -52,8 +56,15 @@ class OrderCreate(BaseModel):
 class TaskStart(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: TaskKind
     description: Descripcion | None = None
+
+
+class Verification(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: Identificador = Field(description="La tarea que se ha verificado: el `task.task_id` de la orden.")
+    result: TaskResult = Field(description="OK si se ha comprobado que el vehículo se puede volver a usar.")
+    notes: Descripcion | None = None
 
 
 class TaskResponse(BaseModel):
@@ -66,6 +77,9 @@ class TaskResponse(BaseModel):
     started_by: str
     started_at: datetime
     completed_at: datetime | None
+    result: TaskResult | None = Field(description="El de la última verificación; null si no ha habido ninguna.")
+    verified_by: str | None
+    notes: str | None
 
 
 class OrderResponse(BaseModel):
@@ -81,6 +95,9 @@ class OrderResponse(BaseModel):
     created_by: str
     created_at: datetime
     updated_at: datetime
+    withdrawn_by: str | None
+    completed_by: str | None
+    returned_by: str | None
     task: TaskResponse | None = Field(description="null hasta `start-task`.")
 
 
@@ -172,7 +189,7 @@ def create_app(service: MaintenanceService, tokens: TokenVerifier) -> FastAPI:
         status: OrderStatus | None = None,
         vehicle_id: Identificador | None = None,
         limit: Annotated[int, Query(ge=1, le=100)] = 50,
-        cursor: Annotated[str | None, Query(min_length=1, max_length=100,
+        cursor: Annotated[str | None, Query(pattern=CURSOR_PATTERN,
                                             description="El `next_cursor` de la página anterior.")] = None,
     ) -> OrderPageResponse:
         """De la más reciente a la más antigua. `next_cursor` es null en la última página."""
@@ -188,20 +205,32 @@ def create_app(service: MaintenanceService, tokens: TokenVerifier) -> FastAPI:
 
     acciones = _errores(401, 403, 404, 409)
 
-    @app.post("/maintenance/orders/{order_id}/withdraw", responses=acciones)
+    @app.post("/maintenance/orders/{order_id}/withdraw", responses=_errores(401, 403, 404, 409, 503))
     def withdraw(order_id: str, actor: ActorActual) -> OrderResponse:
-        """Retira el vehículo: deja de estar disponible. La orden debe estar en CREATED."""
+        """Retira el vehículo: deja de estar disponible. La orden debe estar en CREATED y el vehículo,
+        en AVAILABLE o LOW_BATTERY."""
         return transicion("vehículo retirado", service.withdraw(actor, order_id))
 
     @app.post("/maintenance/orders/{order_id}/start-task", responses=acciones)
-    def start_task(order_id: str, body: TaskStart, actor: ActorActual) -> OrderResponse:
-        """Crea y empieza la tarea: recarga, reparación o revisión. La orden debe estar en WITHDRAWN."""
-        return transicion("tarea empezada", service.start_task(actor, order_id, body.kind, body.description))
+    def start_task(order_id: str, actor: ActorActual, body: TaskStart | None = None) -> OrderResponse:
+        """Empieza la tarea que toca según el motivo: recarga (LOW_BATTERY), reparación (BREAKDOWN) o revisión
+        (REVIEW_DUE). La orden debe estar en WITHDRAWN."""
+        return transicion("tarea empezada",
+                          service.start_task(actor, order_id, body.description if body else None))
+
+    @app.post("/maintenance/orders/{order_id}/switch-to-repair", responses=acciones)
+    def switch_to_repair(order_id: str, actor: ActorActual, body: TaskStart | None = None) -> OrderResponse:
+        """Cambia la recarga o la revisión por una reparación, si al verificar el vehículo ha aparecido una avería.
+        La orden debe estar en IN_PROGRESS y con la última verificación en FAILED."""
+        return transicion("la tarea pasa a reparación",
+                          service.switch_to_repair(actor, order_id, body.description if body else None))
 
     @app.post("/maintenance/orders/{order_id}/complete", responses=acciones)
-    def complete(order_id: str, actor: ActorActual) -> OrderResponse:
-        """Termina la tarea: el vehículo queda listo para el servicio. La orden debe estar en IN_PROGRESS."""
-        return transicion("tarea terminada", service.complete(actor, order_id))
+    def complete(order_id: str, body: Verification, actor: ActorActual) -> OrderResponse:
+        """Anota la verificación del vehículo. Con OK, la orden pasa a COMPLETED y el vehículo queda listo para el
+        servicio; con FAILED, sigue en IN_PROGRESS y se puede volver a verificar. La orden debe estar en IN_PROGRESS."""
+        return transicion("vehículo verificado",
+                          service.complete(actor, order_id, body.task_id, body.result, body.notes))
 
     @app.post("/maintenance/orders/{order_id}/return-to-service", responses=acciones)
     def return_to_service(order_id: str, actor: ActorActual) -> OrderResponse:

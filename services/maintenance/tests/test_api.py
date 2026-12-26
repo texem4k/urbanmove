@@ -1,12 +1,15 @@
 """La API completa, también en los dos backends."""
+import socket
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
 
+from services.maintenance.domain.model import VehicleStatus
 from services.maintenance.main import build_app
 from urbanmove_shared.adapters.factory import reset_memory_bus
+from urbanmove_shared.config import ConfigError
 
 ORDEN = {"vehicle_id": "v1", "vehicle_type": "scooter", "zone_id": "triana", "reason": "LOW_BATTERY"}
 
@@ -25,36 +28,87 @@ def test_flujo_de_crear_y_consultar(client, auth):
 
     resp = client.post(f"{url}/withdraw", headers=auth())
     assert (resp.status_code, resp.json()["status"]) == (200, "WITHDRAWN")
-    resp = client.post(f"{url}/start-task", json={"kind": "RECHARGE", "description": "batería al 5 %"},
-                       headers=auth())
+    resp = client.post(f"{url}/start-task", json={"description": "batería al 5 %"}, headers=auth())
     assert resp.status_code == 200
     task = resp.json()["task"]
     assert (resp.json()["status"], task["kind"], task["status"], task["description"], task["completed_at"]) == (
         "IN_PROGRESS", "RECHARGE", "IN_PROGRESS", "batería al 5 %", None)
     assert client.get(url, headers=auth()).json() == resp.json()
-    for accion, estado in [("complete", "COMPLETED"), ("return-to-service", "RETURNED")]:
-        resp = client.post(f"{url}/{accion}", headers=auth())
-        assert (resp.status_code, resp.json()["status"]) == (200, estado)
-    assert resp.json()["task"]["status"] == "COMPLETED"
+    resp = client.post(f"{url}/complete", json={"task_id": task["task_id"], "result": "OK", "notes": "al 100 %"},
+                       headers=auth())
+    assert (resp.status_code, resp.json()["status"]) == (200, "COMPLETED")
+    task = resp.json()["task"]
+    assert (task["status"], task["result"], task["notes"], task["verified_by"]) == (
+        "COMPLETED", "OK", "al 100 %", "leo")
+    resp = client.post(f"{url}/return-to-service", headers=auth())
+    assert (resp.status_code, resp.json()["status"]) == (200, "RETURNED")
+    assert [resp.json()[quien] for quien in ("withdrawn_by", "completed_by", "returned_by")] == ["leo"] * 3
     assert client.get("/maintenance/orders?status=RETURNED", headers=auth()).json()["orders"] == [resp.json()]
 
 
 def test_accion_fuera_de_su_estado(client, auth):
     url = "/maintenance/orders/" + client.post("/maintenance/orders", json=ORDEN, headers=auth()).json()["order_id"]
-    for accion in ("complete", "return-to-service"):
-        resp = client.post(f"{url}/{accion}", headers=auth())
+    for accion, cuerpo in [("start-task", None), ("switch-to-repair", None),
+                           ("complete", {"task_id": "t", "result": "OK"}), ("return-to-service", None)]:
+        resp = client.post(f"{url}/{accion}", json=cuerpo, headers=auth())
         assert (resp.status_code, resp.json()["code"]) == (409, "invalid_order_status")
-    resp = client.post(f"{url}/start-task", json={"kind": "REPAIR"}, headers=auth())
-    assert resp.json()["detail"] == "la orden está en CREATED y esta acción necesita WITHDRAWN"
+    assert resp.json()["detail"] == "la orden está en CREATED y esta acción necesita COMPLETED"
 
 
-@pytest.mark.parametrize("cuerpo", [{}, {"kind": "LAVAR"}, {"kind": "REPAIR", "otro": 1},
-                                    {"kind": "REPAIR", "description": ""}])
-def test_tarea_invalida(client, auth, cuerpo):
+@pytest.mark.parametrize("accion", ["start-task", "switch-to-repair"])
+@pytest.mark.parametrize("cuerpo", [{"kind": "REPAIR"}, {"description": ""}])
+def test_tarea_invalida(client, auth, accion, cuerpo):
     url = "/maintenance/orders/" + client.post("/maintenance/orders", json=ORDEN, headers=auth()).json()["order_id"]
     client.post(f"{url}/withdraw", headers=auth())
-    resp = client.post(f"{url}/start-task", json=cuerpo, headers=auth())
+    resp = client.post(f"{url}/{accion}", json=cuerpo, headers=auth())
     assert (resp.status_code, resp.json()["code"]) == (422, "invalid_request")
+
+
+@pytest.mark.parametrize("cuerpo", [None, {"result": "OK"}, {"task_id": "t"}, {"task_id": "t", "result": "REGULAR"},
+                                    {"task_id": "t", "result": "OK", "otro": 1},
+                                    {"task_id": "t", "result": "OK", "notes": ""}])
+def test_verificacion_invalida(client, auth, cuerpo):
+    url = "/maintenance/orders/" + client.post("/maintenance/orders", json=ORDEN, headers=auth()).json()["order_id"]
+    client.post(f"{url}/withdraw", headers=auth())
+    client.post(f"{url}/start-task", headers=auth())
+    resp = client.post(f"{url}/complete", json=cuerpo, headers=auth())
+    assert (resp.status_code, resp.json()["code"]) == (422, "invalid_request")
+
+
+def test_recarga_que_acaba_en_reparacion(client, auth):
+    url = "/maintenance/orders/" + client.post("/maintenance/orders", json=ORDEN, headers=auth()).json()["order_id"]
+    client.post(f"{url}/withdraw", headers=auth())
+    recarga = client.post(f"{url}/start-task", headers=auth()).json()["task"]["task_id"]
+    for accion, cuerpo, esperado in [
+            ("switch-to-repair", None, (409, "repair_not_allowed")),
+            ("complete", {"task_id": recarga, "result": "FAILED", "notes": "no carga"}, (200, "IN_PROGRESS")),
+            ("switch-to-repair", {"description": "cambiar batería"}, (200, "IN_PROGRESS")),
+            ("complete", {"task_id": recarga, "result": "OK"}, (409, "task_changed")),
+            ("switch-to-repair", None, (409, "repair_not_allowed"))]:
+        resp = client.post(f"{url}/{accion}", json=cuerpo, headers=auth())
+        assert (resp.status_code, resp.json().get("code") or resp.json()["status"]) == esperado
+    task = client.get(url, headers=auth()).json()["task"]
+    assert (task["kind"], task["description"], task["result"]) == ("REPAIR", "cambiar batería", None)
+    resp = client.post(f"{url}/complete", json={"task_id": task["task_id"], "result": "OK"}, headers=auth())
+    assert (resp.status_code, resp.json()["status"]) == (200, "COMPLETED")
+
+
+def test_vehiculo_que_no_se_puede_retirar(client, auth, ctx):
+    url = "/maintenance/orders/" + client.post("/maintenance/orders", json=ORDEN, headers=auth()).json()["order_id"]
+    for estado, esperado in [(VehicleStatus.IN_USE, (409, "vehicle_not_withdrawable")),
+                             (None, (404, "vehicle_not_found"))]:
+        ctx.vehicles.states["v1"] = estado
+        resp = client.post(f"{url}/withdraw", headers=auth())
+        assert (resp.status_code, resp.json()["code"]) == esperado
+
+
+def test_choque_con_otra_peticion(client, auth, ctx, monkeypatch):
+    url = "/maintenance/orders/" + client.post("/maintenance/orders", json=ORDEN, headers=auth()).json()["order_id"]
+    leida = ctx.repository.find_order(url.rsplit("/", 1)[1])
+    client.post(f"{url}/withdraw", headers=auth())
+    monkeypatch.setattr(ctx.repository, "find_order", lambda _: leida)  # la leyó antes de que se retirara
+    resp = client.post(f"{url}/withdraw", headers=auth())
+    assert (resp.status_code, resp.json()["code"]) == (409, "concurrent_update")
 
 
 def test_orden_duplicada_devuelve_la_existente(client, auth):
@@ -75,7 +129,7 @@ def test_el_cursor_funciona_en_la_url(client, auth, ctx):
 
 
 @pytest.mark.parametrize("cambios", [
-    {"vehicle_type": "coche"}, {"reason": "porque sí"}, {"vehicle_id": ""}, {"vehicle_id": "v#1"}, {"zone_id": None},
+    {"vehicle_type": "coche"}, {"reason": "porque sí"}, {"reason": "ABNORMAL_USE"}, {"vehicle_id": ""}, {"vehicle_id": "v#1"}, {"vehicle_id": ".."}, {"zone_id": None},
     {"description": "x" * 501}, {"status": "RETURNED"}])
 def test_orden_invalida(client, auth, cambios):
     resp = client.post("/maintenance/orders", json=ORDEN | cambios, headers=auth())
@@ -83,7 +137,7 @@ def test_orden_invalida(client, auth, cambios):
 
 
 def test_consultas_invalidas(client, auth):
-    for query in ("status=OTRO", "limit=0", "limit=101", "cursor="):
+    for query in ("status=OTRO", "limit=0", "limit=101", "cursor=", "cursor=zzz", "cursor=2026-01-01"):
         assert client.get(f"/maintenance/orders?{query}", headers=auth()).status_code == 422
 
 
@@ -96,9 +150,10 @@ def test_texto_que_no_se_puede_codificar(client, auth):
 
 def test_orden_inexistente(client, auth):
     for resp in (client.get("/maintenance/orders/nada", headers=auth()),
-                 client.post("/maintenance/orders/nada/start-task", json={"kind": "REPAIR"}, headers=auth()),
+                 client.post("/maintenance/orders/nada/complete", json={"task_id": "t", "result": "OK"},
+                             headers=auth()),
                  *[client.post(f"/maintenance/orders/nada/{accion}", headers=auth())
-                   for accion in ("withdraw", "complete", "return-to-service")]):
+                   for accion in ("withdraw", "start-task", "switch-to-repair", "return-to-service")]):
         assert (resp.status_code, resp.json()["code"]) == (404, "order_not_found")
 
 
@@ -122,5 +177,27 @@ def test_el_evento_hereda_el_id_de_correlacion(client, auth, ctx):
 @pytest.mark.parametrize("backend", ["memory", "aws"])
 def test_arranque(backend, dynamodb):
     reset_memory_bus()
-    app = build_app({"BACKEND": backend, "JWT_SIGNING_KEY": "j" * 32})
+    app = build_app({"BACKEND": backend, "JWT_SIGNING_KEY": "j" * 32, "AVAILABILITY_URL": "http://availability"})
     assert TestClient(app).get("/health").json() == {"status": "ok"}
+
+
+def test_disponibilidad_solo_se_puede_omitir_en_memoria(dynamodb, auth):
+    env = {"JWT_SIGNING_KEY": "j" * 32}
+    with pytest.raises(ConfigError, match="AVAILABILITY_URL"):
+        build_app(env | {"BACKEND": "aws"})
+    reset_memory_bus()
+    assert TestClient(build_app(env | {"BACKEND": "memory"})).get("/health").status_code == 200
+
+
+def test_disponibilidad_caida(auth, ctx):
+    """Con el cliente HTTP real: no se retira nada y se puede repetir más tarde."""
+    reset_memory_bus()
+    with socket.create_server(("127.0.0.1", 0)) as servidor:
+        puerto = servidor.getsockname()[1]  # al salir queda cerrado: nadie contesta
+    client = TestClient(build_app({"BACKEND": "memory", "JWT_SIGNING_KEY": "j" * 32,
+                                   "AVAILABILITY_URL": f"http://127.0.0.1:{puerto}"}))
+    cabecera = auth(exp=datetime.now(timezone.utc) + timedelta(minutes=5))
+    url = "/maintenance/orders/" + client.post("/maintenance/orders", json=ORDEN, headers=cabecera).json()["order_id"]
+    resp = client.post(f"{url}/withdraw", headers=cabecera)
+    assert (resp.status_code, resp.json()["code"]) == (503, "availability_unavailable")
+    assert client.get(url, headers=cabecera).json()["status"] == "CREATED"

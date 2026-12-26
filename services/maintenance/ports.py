@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from services.maintenance.domain.model import Order, OrderPage, OrderStatus
+from services.maintenance.domain.model import Order, OrderPage, OrderStatus, VehicleStatus
 from urbanmove_shared.envelope import Envelope
+from urbanmove_shared.ports import Actor
 
 
 class MaintenanceRepository(Protocol):
@@ -16,11 +17,11 @@ class MaintenanceRepository(Protocol):
         """
         ...
 
-    def save_transition(self, order: Order, previous: OrderStatus, event: Envelope) -> None:
-        """Guarda la orden en su nuevo estado y su evento, de forma atómica.
+    def save_transition(self, order: Order, previous: Order, event: Envelope | None = None) -> None:
+        """Guarda la orden cambiada y su evento, si lo hay, de forma atómica.
 
         Si el nuevo estado es RETURNED, libera el vehículo para una orden nueva.
-        Lanza ConcurrentUpdate si el estado guardado ya no es `previous`.
+        Lanza ConcurrentUpdate si el estado o la tarea guardados ya no son los de `previous`.
         """
         ...
 
@@ -31,4 +32,12 @@ class MaintenanceRepository(Protocol):
     def list_orders(self, status: OrderStatus | None, vehicle_id: str | None, limit: int,
                     cursor: str | None) -> OrderPage:
         """De la más reciente a la más antigua. Puede tardar un instante en reflejar una escritura."""
+        ...
+
+
+class VehicleStatusReader(Protocol):
+    """El estado de los vehículos, del que es dueña Disponibilidad."""
+
+    def status_of(self, actor: Actor, vehicle_id: str) -> VehicleStatus | None:
+        """None si el vehículo no existe. Lanza AvailabilityUnavailable si no se puede saber."""
         ...

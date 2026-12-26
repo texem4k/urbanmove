@@ -7,7 +7,7 @@ Solo biblioteca estándar. Todo es síncrono, como boto3 y las Lambdas.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import BinaryIO, Protocol, runtime_checkable
 
@@ -91,6 +91,8 @@ class Actor:
     user_ref: str
     role: str
     auth_time: datetime  # cuándo se introdujo la contraseña; renovar el token no lo cambia
+    # Para llamar a otro servicio en nombre de esta persona. Fuera del `repr`: no debe acabar en los logs.
+    access_token: str | None = field(default=None, repr=False, compare=False)
 
 
 class InvalidToken(Exception):

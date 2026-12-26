@@ -29,7 +29,11 @@ def firmar(claims, key=CLAVE, algorithm="HS256"):
 
 def test_token_valido(verificador):
     assert isinstance(verificador, TokenVerifier)
-    assert verificador.verify_access(firmar(CLAIMS)) == Actor("leo", "maintenance", AHORA)
+    token = firmar(CLAIMS)
+    actor = verificador.verify_access(token)
+    assert actor == Actor("leo", "maintenance", AHORA)
+    assert actor.access_token == token  # la igualdad no lo compara
+    assert token not in repr(actor)
 
 
 def test_caduca_segun_nuestro_reloj(verificador, reloj):

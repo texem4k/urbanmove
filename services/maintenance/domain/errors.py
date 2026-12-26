@@ -31,6 +31,31 @@ class InvalidTransition(MaintenanceError):
         super().__init__(f"la orden está en {actual} y esta acción necesita {necesario}")
 
 
+class VehicleNotFound(MaintenanceError):
+    """Disponibilidad no conoce el vehículo."""
+    code = "vehicle_not_found"
+
+
+class VehicleNotWithdrawable(MaintenanceError):
+    """El vehículo no está en un estado desde el que se pueda retirar (plan §4), p. ej. está en uso."""
+    code = "vehicle_not_withdrawable"
+
+
+class AvailabilityUnavailable(MaintenanceError):
+    """No se pudo saber el estado del vehículo. No se ha aplicado nada: se puede repetir más tarde."""
+    code = "availability_unavailable"
+
+
+class TaskChanged(MaintenanceError):
+    """La tarea que se ha verificado ya no es la de la orden: ha pasado a ser una reparación."""
+    code = "task_changed"
+
+
+class RepairNotAllowed(MaintenanceError):
+    """La tarea solo pasa a ser una reparación si no lo es ya y la verificación ha fallado."""
+    code = "repair_not_allowed"
+
+
 class ConcurrentUpdate(MaintenanceError):
     """Otra petición cambió los datos a la vez. No se ha aplicado nada: se puede repetir."""
     code = "concurrent_update"
