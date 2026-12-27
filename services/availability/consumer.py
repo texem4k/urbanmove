@@ -32,7 +32,7 @@ class AvailabilityConsumer:
         self._use_cases = use_cases
 
     def run(self, stop: Event) -> None:
-        """Procesa mensajes hasta que se active `stop` (lo hará el arranque al recibir SIGTERM).
+        """Procesa mensajes hasta que se active `stop` (lo hace main.py al apagarse el servicio).
         Un fallo de la cola no lo detiene."""
         while not stop.is_set():
             try:

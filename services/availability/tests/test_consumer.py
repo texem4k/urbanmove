@@ -154,6 +154,19 @@ class TestConsumidor(unittest.TestCase):
         self.assertEqual(self.reintentos(), [])
         self.assertEqual(len(self.repo.outbox), 2)
 
+    def test_aviso_de_bateria_durante_la_carga_no_se_aplica_despues(self):
+        self.enviar(
+            self.alta(),
+            evento("VehicleWithdrawnForMaintenance"),
+            evento("MaintenanceTaskStarted", task_type="CHARGE"),
+            evento("VehicleBatteryLow"),
+            evento("MaintenanceCompleted"),
+            evento("VehicleReturnedToService", zone_id=CENTRO),
+        )
+        self.consumidor.process_batch()
+        self.assertEqual(self.reintentos(), [])
+        self.assertEqual(self.estado(), VehicleState.AVAILABLE)
+
     def test_datos_incorrectos_no_se_confirman(self):
         self.enviar(evento("VehicleRegistered", vehicle_type="scooter", zone_id=CENTRO))
         with self.assertLogs("consumer", "WARNING"):

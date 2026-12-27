@@ -71,17 +71,16 @@ class AvailabilityUseCases:
             raise VehicleNotFound(f"no existe el vehículo {vehicle_id}")
         return stored.vehicle
 
-    def search_zone(self, zone_id: UUID) -> ZoneOccupancy:
-        """Búsqueda de vehículo por un usuario: cuenta como demanda."""
-        occupancy = self.get_parking(zone_id).occupancy
+    def record_search(self, zone_id: UUID, occupancy: ZoneOccupancy) -> None:
+        """Anota como demanda la búsqueda de un usuario. La API la llama después de responder,
+        para que el usuario no espere a la publicación. Si falla, la búsqueda se pierde."""
         try:
             self._publisher.publish(TOPIC_INTERACTIONS, availability_searched(zone_id, occupancy))
-        except Exception:  # sea cual sea el fallo, el usuario recibe su respuesta
+        except Exception:  # la respuesta ya se ha enviado: solo queda anotarlo
             logger.warning("no se pudo publicar AvailabilitySearched", exc_info=True)
-        return occupancy
 
     def get_parking(self, zone_id: UUID) -> ZoneParking:
-        """Ocupación y límites, para saber si cabe un vehículo. No cuenta como demanda."""
+        """Ocupación y límites de la zona. No cuenta como demanda."""
         limits = self._repository.get_limits(zone_id)
         if limits is None:
             raise ZoneNotFound(f"no existe la zona {zone_id}")

@@ -1,5 +1,6 @@
 """Tests de la API de Disponibilidad con los adaptadores en memoria. Comando en test_state_machine.py."""
 
+import asyncio
 import unittest
 from uuid import UUID, uuid4
 
@@ -48,6 +49,36 @@ class TestApi(ApiTestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json(), {"zone_id": str(CENTRO), "available": {"BIKE": 2, "SCOOTER": 1}})
         self.assertEqual([e.event_type for _, e in self.bus.published], ["AvailabilitySearched"])
+
+    def test_la_busqueda_se_publica_despues_de_responder(self):
+        """Se llama a la app directamente (ASGI) porque TestClient no deja ver el orden."""
+        orden = []
+
+        class PublicadorEspia:
+            def publish(self, topic, envelope):
+                orden.append(envelope.event_type)
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(mensaje):
+            if mensaje["type"] == "http.response.body" and not mensaje.get("more_body", False):
+                orden.append("respuesta enviada")
+
+        ruta = f"/availability/zones/{CENTRO}"
+        scope = {"type": "http", "method": "GET", "path": ruta, "query_string": b"", "headers": []}
+        asyncio.run(create_app(self.repo, PublicadorEspia())(scope, receive, send))
+        self.assertEqual(orden, ["respuesta enviada", "AvailabilitySearched"])
+
+    def test_si_falla_la_publicacion_el_usuario_recibe_su_respuesta(self):
+        class PublicadorRoto:
+            def publish(self, topic, envelope):
+                raise ConnectionError("SNS no responde")
+
+        client = TestClient(create_app(self.repo, PublicadorRoto()))
+        with self.assertLogs("use_cases", "WARNING"):
+            r = client.get(f"/availability/zones/{CENTRO}")
+        self.assertEqual((r.status_code, r.json()["available"]), (200, {"BIKE": 2, "SCOOTER": 1}))
 
     def test_parking_responde_y_no_cuenta_como_demanda(self):
         r = self.client.get(f"/availability/zones/{CENTRO}/parking")

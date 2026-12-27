@@ -61,7 +61,14 @@ _TRANSITIONS: dict[tuple[VehicleState | None, str, MaintenanceTask | None], Vehi
     (_S.RESERVED, RIDE_STARTED, None): _S.IN_USE,
     (_S.IN_USE, RIDE_FINISHED, None): _S.AVAILABLE,
     (_S.AVAILABLE, VEHICLE_BATTERY_LOW, None): _S.LOW_BATTERY,
-    (_S.LOW_BATTERY, VEHICLE_BATTERY_LOW, None): _S.LOW_BATTERY,  # aviso repetido: inofensivo
+    # Avisos que ya no aportan nada: se aceptan sin cambiar nada. Si se rechazaran, un reintento
+    # podría aplicarlos más tarde y retirar un vehículo recién cargado. READY_FOR_SERVICE no está
+    # a propósito: ahí un aviso puede ser una batería que ha quedado mal.
+    (_S.LOW_BATTERY, VEHICLE_BATTERY_LOW, None): _S.LOW_BATTERY,
+    (_S.WITHDRAWN, VEHICLE_BATTERY_LOW, None): _S.WITHDRAWN,
+    (_S.CHARGING, VEHICLE_BATTERY_LOW, None): _S.CHARGING,
+    (_S.REPAIRING, VEHICLE_BATTERY_LOW, None): _S.REPAIRING,
+    (_S.RETIRED, VEHICLE_BATTERY_LOW, None): _S.RETIRED,
     (_S.RESERVED, VEHICLE_BATTERY_LOW, None): _S.RESERVED,
     (_S.IN_USE, VEHICLE_BATTERY_LOW, None): _S.IN_USE,
     (_S.AVAILABLE, VEHICLE_WITHDRAWN, None): _S.WITHDRAWN,

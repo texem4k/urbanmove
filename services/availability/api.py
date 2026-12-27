@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import FastAPI, Request
+from fastapi import BackgroundTasks, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from urbanmove_shared.logging import new_correlation_id, set_correlation_id
@@ -71,10 +71,10 @@ def _canonical_uuid(valor: str | None) -> str | None:
         return None
 
 
-def create_app(repository: AvailabilityRepository, publisher: EventPublisher) -> FastAPI:
-    # TODO arranque (uvicorn): cablear los adaptadores concretos.
+def create_app(repository: AvailabilityRepository, publisher: EventPublisher, lifespan=None) -> FastAPI:
+    """`lifespan` es lo que hay que hacer al arrancar y al parar; lo pone main.py."""
     # TODO autenticación: JWT y roles cuando A/C tengan la validación.
-    app = FastAPI(title="UrbanMove - Disponibilidad")
+    app = FastAPI(title="UrbanMove - Disponibilidad", lifespan=lifespan)
     use_cases = AvailabilityUseCases(repository, publisher)
 
     @app.middleware("http")
@@ -96,10 +96,12 @@ def create_app(repository: AvailabilityRepository, publisher: EventPublisher) ->
         return {"status": "ok"}
 
     @app.get("/availability/zones/{zone_id}", response_model=ZoneAvailabilityOut)
-    def search_zone(zone_id: UUID) -> ZoneAvailabilityOut:
+    def search_zone(zone_id: UUID, background: BackgroundTasks) -> ZoneAvailabilityOut:
         """Buscar vehículo en una zona. Cada llamada cuenta como demanda: para saber si cabe un
         vehículo hay que usar `/parking`."""
-        return ZoneAvailabilityOut.from_occupancy(zone_id, use_cases.search_zone(zone_id))
+        occupancy = use_cases.get_parking(zone_id).occupancy
+        background.add_task(use_cases.record_search, zone_id, occupancy)  # se ejecuta tras responder
+        return ZoneAvailabilityOut.from_occupancy(zone_id, occupancy)
 
     @app.get("/availability/zones/{zone_id}/parking", response_model=ZoneParkingOut)
     def get_parking(zone_id: UUID) -> ZoneParkingOut:

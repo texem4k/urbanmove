@@ -1,6 +1,8 @@
 """Tests de los casos de uso, con el repositorio y el bus en memoria. Comando en test_state_machine.py."""
 
+import sys
 import unittest
+from threading import Event, Thread
 from uuid import uuid4
 
 from urbanmove_shared.adapters.memory.sqs_consumer import InMemoryBus
@@ -126,6 +128,51 @@ class TestEventosDeVehiculo(Base):
         self.assertNotIn("x", self.repo.processed)
 
 
+class TestVehiculosPorZona(Base):
+    def en_zona(self, zona):
+        return [v.id for v in self.repo.list_by_zone(zona)]
+
+    def test_el_vehiculo_cambia_de_grupo_al_moverse(self):
+        self.alta()
+        self.assertEqual((self.en_zona(CENTRO), self.en_zona(PUERTO)), ([self.bici], []))
+        self.aplicar("RelocationOrderCompleted", zone_id=PUERTO)
+        self.assertEqual((self.en_zona(CENTRO), self.en_zona(PUERTO)), ([], [self.bici]))
+        self.aplicar("VehicleReserved")
+        [guardado] = self.repo.list_by_zone(PUERTO)
+        self.assertEqual(guardado.status.state, VehicleState.RESERVED)  # el grupo tiene el estado nuevo
+        self.aplicar("RideStarted")
+        self.assertEqual((self.en_zona(CENTRO), self.en_zona(PUERTO)), ([], []))
+        self.aplicar("RideFinished", zone_id=CENTRO)
+        self.assertEqual((self.en_zona(CENTRO), self.en_zona(PUERTO)), ([self.bici], []))
+
+    def test_consultar_mientras_llegan_eventos_no_falla(self):
+        errores, terminado = [], Event()
+
+        def consultar():
+            while not terminado.is_set():
+                try:
+                    self.repo.list_by_zone(CENTRO)
+                except RuntimeError as error:  # el diccionario cambia mientras se recorre
+                    errores.append(error)
+                    return
+
+        intervalo = sys.getswitchinterval()
+        sys.setswitchinterval(1e-5)  # alterna los hilos muy a menudo, para forzar el choque
+        self.addCleanup(sys.setswitchinterval, intervalo)
+        hilos = [Thread(target=consultar) for _ in range(2)]
+        for hilo in hilos:
+            hilo.start()
+        try:
+            for _ in range(500):
+                self.alta(uuid4())
+        finally:
+            terminado.set()
+            for hilo in hilos:
+                hilo.join()
+        self.assertEqual(errores, [])
+        self.assertEqual(len(self.en_zona(CENTRO)), 500)
+
+
 class TestLimitesDeZona(Base):
     def limites(self, capacidad):
         return ZoneLimits(CENTRO, capacidad, capacidad)
@@ -154,8 +201,8 @@ class TestConsultas(Base):
         self.alta(uuid4(), SCOOTER, PUERTO)
         self.aplicar("VehicleReserved")
 
-    def test_buscar_cuenta_como_demanda(self):
-        self.assertEqual(self.casos.search_zone(CENTRO).available, {BIKE: 0, SCOOTER: 1})
+    def test_anotar_busqueda_publica_la_demanda(self):
+        self.casos.record_search(CENTRO, self.casos.get_parking(CENTRO).occupancy)
         [(topico, evento)] = self.bus.published
         self.assertEqual((topico, evento.event_type), ("interactions", "AvailabilitySearched"))
         self.assertEqual(
@@ -167,18 +214,16 @@ class TestConsultas(Base):
         self.assertEqual(self.casos.get_parking(CENTRO).occupancy.parked, {BIKE: 1, SCOOTER: 1})
         self.assertEqual(self.bus.published, [])
 
-    def test_si_no_se_puede_publicar_la_busqueda_responde_igual(self):
+    def test_si_no_se_puede_publicar_la_busqueda_se_anota_en_el_log(self):
         class PublicadorRoto:
             def publish(self, topic, envelope):
                 raise ConnectionError("SNS no responde")
 
         casos = AvailabilityUseCases(self.repo, PublicadorRoto())
         with self.assertLogs("use_cases", "WARNING"):
-            self.assertEqual(casos.search_zone(CENTRO).available[SCOOTER], 1)
+            casos.record_search(CENTRO, casos.get_parking(CENTRO).occupancy)
 
     def test_zona_o_vehiculo_desconocidos(self):
-        with self.assertRaises(ZoneNotFound):
-            self.casos.search_zone(uuid4())
         with self.assertRaises(ZoneNotFound):
             self.casos.get_parking(uuid4())
         with self.assertRaises(VehicleNotFound):
