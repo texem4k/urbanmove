@@ -44,7 +44,13 @@ class AvailabilityUseCases:
         (ConcurrentUpdate), no se guarda nada y la excepción sale: el consumidor no confirmará
         el mensaje y SQS lo reintentará.
         """
+        contexto = {
+            "event_id": event.event_id,
+            "event_type": event.event_type,
+            "vehicle_id": str(event.vehicle_id),
+        }
         if self._repository.was_processed(event.event_id):
+            logger.info("evento repetido, ya aplicado: %s", event.event_type, extra=contexto)
             return
         stored = self._repository.get_vehicle(event.vehicle_id)
         before = stored.vehicle if stored else None
@@ -60,10 +66,21 @@ class AvailabilityUseCases:
             processed_event_id=event.event_id,
             events=events,
         )
+        logger.info(
+            "evento aplicado: %s, %s -> %s",
+            event.event_type,
+            before.status.state.value if before else "sin alta",
+            after.status.state.value,
+            extra={**contexto, "zone_id": str(after.zone_id) if after.zone_id else None},
+        )
 
     def apply_zone_event(self, limits: ZoneLimits, event_timestamp: str) -> None:
         """Actualiza los límites de la zona. Un evento más antiguo que el último se ignora."""
-        self._repository.save_limits(limits, event_timestamp)
+        contexto = {"zone_id": str(limits.zone_id), "capacity": limits.capacity}
+        if self._repository.save_limits(limits, event_timestamp):
+            logger.info("límites de zona actualizados", extra=contexto)
+        else:
+            logger.info("evento de zona atrasado, ignorado", extra=contexto)
 
     def get_vehicle(self, vehicle_id: UUID) -> Vehicle:
         stored = self._repository.get_vehicle(vehicle_id)

@@ -192,6 +192,40 @@ class TestLimitesDeZona(Base):
         self.assertEqual(self.capacidad(), 40)
 
 
+class TestLog(Base):
+    def test_evento_aplicado_y_repetido(self):
+        self.alta()
+        with self.assertLogs("use_cases", "INFO") as registro:
+            reserva = self.aplicar("VehicleReserved")
+            self.casos.apply_vehicle_event(reserva)
+        self.assertEqual(
+            [r.getMessage() for r in registro.records],
+            [
+                "evento aplicado: VehicleReserved, AVAILABLE -> RESERVED",
+                "evento repetido, ya aplicado: VehicleReserved",
+            ],
+        )
+        for linea in registro.records:
+            self.assertEqual((linea.vehicle_id, linea.event_id), (str(self.bici), reserva.event_id))
+
+    def test_si_no_se_guarda_no_dice_que_se_aplico(self):
+        def choque(*args, **kwargs):
+            raise ConcurrentUpdate("otro proceso se ha adelantado")
+
+        self.repo.save_vehicle = choque
+        with self.assertNoLogs("use_cases", "INFO"), self.assertRaises(ConcurrentUpdate):
+            self.alta()
+
+    def test_limites_de_zona(self):
+        with self.assertLogs("use_cases", "INFO") as registro:
+            self.casos.apply_zone_event(ZoneLimits(CENTRO, 30, 18), "2026-12-25T10:00:05Z")
+            self.casos.apply_zone_event(ZoneLimits(CENTRO, 20, 12), "2026-12-25T10:00:01Z")
+        self.assertEqual(
+            [(r.getMessage(), r.capacity) for r in registro.records],
+            [("límites de zona actualizados", 30), ("evento de zona atrasado, ignorado", 20)],
+        )
+
+
 class TestConsultas(Base):
     def setUp(self):
         super().setUp()
