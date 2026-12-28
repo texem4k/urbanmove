@@ -5,30 +5,38 @@ simular fallos (`unavailable`), para que los tests lo comprueben.
 """
 from __future__ import annotations
 
+from threading import Lock
 from uuid import UUID
 
 from urbanmove_shared.envelope import Envelope
 
 from domain.zone import VehicleType, Zone
-from ports import OccupancyUnavailable
+from ports import ConcurrentUpdate, OccupancyUnavailable, StoredZone
 
 
 class InMemoryZoneRepository:
-    """Cumple `ZoneRepository`: dict de zonas y registro de cada llamada a save."""
+    """Cumple `ZoneRepository`: dict de zonas y registro de cada guardado.
+    El lock hace falta porque FastAPI atiende las peticiones en hilos distintos."""
 
     def __init__(self) -> None:
-        self.zones: dict[UUID, Zone] = {}
+        self.zones: dict[UUID, StoredZone] = {}
         self.save_calls: list[tuple[Zone, list[Envelope]]] = []
+        self._lock = Lock()
 
-    def get(self, zone_id: UUID) -> Zone | None:
+    def get(self, zone_id: UUID) -> StoredZone | None:
         return self.zones.get(zone_id)
 
     def list_all(self) -> list[Zone]:
-        return list(self.zones.values())
+        with self._lock:
+            return [stored.zone for stored in self.zones.values()]
 
-    def save(self, zone: Zone, events: list[Envelope]) -> None:
-        self.save_calls.append((zone, list(events)))
-        self.zones[zone.id] = zone
+    def save(self, zone: Zone, events: list[Envelope], *, expected_version: int) -> None:
+        with self._lock:
+            actual = self.zones.get(zone.id)
+            if (actual.version if actual else 0) != expected_version:
+                raise ConcurrentUpdate(f"la zona {zone.id} ha cambiado mientras se modificaba; vuelve a intentarlo")
+            self.save_calls.append((zone, list(events)))
+            self.zones[zone.id] = StoredZone(zone, expected_version + 1)
 
 
 class InMemoryParkingOccupancy:

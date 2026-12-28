@@ -4,7 +4,13 @@ import unittest
 from uuid import uuid4
 
 from domain.occupancy import ZoneLimits, count
-from domain.state_machine import IllegalTransition, MaintenanceTask, OperationalStatus, VehicleState
+from domain.state_machine import (
+    IllegalTransition,
+    MaintenanceTask,
+    OperationalStatus,
+    VehicleEventType,
+    VehicleState,
+)
 from domain.vehicle import (
     PARKED_STATES,
     InvalidVehicle,
@@ -36,59 +42,59 @@ class TestVehicle(unittest.TestCase):
 
     def test_tipos_incorrectos(self):
         disponible = OperationalStatus(VehicleState.AVAILABLE)
-        for args in [("x", BIKE, disponible, CENTRO), (uuid4(), "BIKE", disponible, CENTRO),
+        for args in [("x", BIKE, disponible, CENTRO), (uuid4(), "bike", disponible, CENTRO),
                      (uuid4(), BIKE, disponible, "x")]:
             with self.subTest(args=args), self.assertRaises(InvalidVehicle):
                 Vehicle(*args)
 
     def test_alta(self):
-        v = register(uuid4(), SCOOTER, "VehicleRegistered", CENTRO)
+        v = register(uuid4(), SCOOTER, VehicleEventType.REGISTERED, CENTRO)
         self.assertEqual((v.status.state, v.zone_id), (VehicleState.AVAILABLE, CENTRO))
 
     def test_alta_sin_zona(self):
         with self.assertRaises(InvalidVehicle):
-            register(uuid4(), BIKE, "VehicleRegistered", None)
+            register(uuid4(), BIKE, VehicleEventType.REGISTERED, None)
 
     def test_un_vehiculo_desconocido_solo_admite_el_alta(self):
         with self.assertRaises(IllegalTransition):
-            register(uuid4(), BIKE, "VehicleReserved", CENTRO)
+            register(uuid4(), BIKE, VehicleEventType.RESERVED, CENTRO)
 
 
 class TestZonaAlAplicarEventos(unittest.TestCase):
     def test_en_un_viaje_no_tiene_zona(self):
-        v = apply_event(vehiculo("RESERVED"), "RideStarted", zone_id=CENTRO)
+        v = apply_event(vehiculo("RESERVED"), VehicleEventType.RIDE_STARTED, zone_id=CENTRO)
         self.assertIsNone(v.zone_id)
 
     def test_al_acabar_el_viaje_toma_la_zona_del_evento(self):
-        v = apply_event(vehiculo("IN_USE"), "RideFinished", zone_id=PUERTO)
+        v = apply_event(vehiculo("IN_USE"), VehicleEventType.RIDE_FINISHED, zone_id=PUERTO)
         self.assertEqual(v.zone_id, PUERTO)
 
     def test_al_acabar_con_bateria_baja_tambien_toma_la_zona(self):
-        v = apply_event(vehiculo("IN_USE", pendiente=True), "RideFinished", zone_id=PUERTO)
+        v = apply_event(vehiculo("IN_USE", pendiente=True), VehicleEventType.RIDE_FINISHED, zone_id=PUERTO)
         self.assertEqual((v.status.state, v.zone_id), (VehicleState.LOW_BATTERY, PUERTO))
 
     def test_al_volver_de_mantenimiento_toma_la_zona_del_evento(self):
-        v = apply_event(vehiculo("READY_FOR_SERVICE"), "VehicleReturnedToService", zone_id=PUERTO)
+        v = apply_event(vehiculo("READY_FOR_SERVICE"), VehicleEventType.RETURNED, zone_id=PUERTO)
         self.assertEqual(v.zone_id, PUERTO)
 
     def test_volver_a_la_calle_sin_zona_da_error(self):
-        for estado, evento in [("IN_USE", "RideFinished"), ("READY_FOR_SERVICE", "VehicleReturnedToService")]:
+        for estado, evento in [("IN_USE", VehicleEventType.RIDE_FINISHED), ("READY_FOR_SERVICE", VehicleEventType.RETURNED)]:
             with self.subTest(evento=evento), self.assertRaises(InvalidVehicle):
                 apply_event(vehiculo(estado), evento)
 
     def test_si_sigue_aparcado_conserva_su_zona(self):
         for estado, evento in [
-            ("AVAILABLE", "VehicleReserved"),
-            ("RESERVED", "ReservationCancelled"),
-            ("AVAILABLE", "VehicleBatteryLow"),
+            ("AVAILABLE", VehicleEventType.RESERVED),
+            ("RESERVED", VehicleEventType.RESERVATION_CANCELLED),
+            ("AVAILABLE", VehicleEventType.BATTERY_LOW),
         ]:
             with self.subTest(evento=evento):
                 self.assertEqual(apply_event(vehiculo(estado), evento, zone_id=PUERTO).zone_id, CENTRO)
 
     def test_al_retirarlo_pierde_la_zona(self):
-        v = apply_event(vehiculo("LOW_BATTERY"), "VehicleWithdrawnForMaintenance", zone_id=CENTRO)
+        v = apply_event(vehiculo("LOW_BATTERY"), VehicleEventType.WITHDRAWN, zone_id=CENTRO)
         self.assertIsNone(v.zone_id)
-        v = apply_event(v, "MaintenanceTaskStarted", task=MaintenanceTask.CHARGE)
+        v = apply_event(v, VehicleEventType.MAINTENANCE_TASK_STARTED, task=MaintenanceTask.RECHARGE)
         self.assertEqual((v.status.state, v.zone_id), (VehicleState.CHARGING, None))
 
     def test_recolocar_cambia_la_zona_y_no_el_estado(self):
@@ -106,7 +112,7 @@ class TestZonaAlAplicarEventos(unittest.TestCase):
                 relocate(vehiculo(estado), PUERTO)
 
     def test_tras_el_mantenimiento_se_puede_recolocar(self):
-        v = apply_event(vehiculo("READY_FOR_SERVICE"), "VehicleReturnedToService", zone_id=CENTRO)
+        v = apply_event(vehiculo("READY_FOR_SERVICE"), VehicleEventType.RETURNED, zone_id=CENTRO)
         self.assertEqual(relocate(v, PUERTO).zone_id, PUERTO)
 
 

@@ -10,14 +10,12 @@ from uuid import UUID
 from urbanmove_shared.envelope import Envelope, new_event
 
 from domain.occupancy import ZoneOccupancy
-from domain.state_machine import MaintenanceTask
+from domain.state_machine import MaintenanceTask, VehicleEventType
 from domain.vehicle import Vehicle, VehicleType
 
 SOURCE = "availability"
 AVAILABILITY_CHANGED = "AvailabilityChanged"
 AVAILABILITY_SEARCHED = "AvailabilitySearched"
-
-RELOCATION_COMPLETED = "RelocationOrderCompleted"
 
 
 @dataclass(frozen=True)
@@ -25,7 +23,7 @@ class VehicleEvent:
     """Evento recibido sobre un vehículo, ya traducido a tipos del dominio."""
 
     event_id: str
-    event_type: str
+    event_type: VehicleEventType
     correlation_id: str
     vehicle_id: UUID
     vehicle_type: VehicleType | None = None  # solo hace falta en el alta

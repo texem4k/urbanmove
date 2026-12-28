@@ -22,8 +22,8 @@ class CapacityBelowOccupancy(Exception):
 
 
 class VehicleType(str, Enum):
-    BIKE = "BIKE"
-    SCOOTER = "SCOOTER"
+    BIKE = "bike"
+    SCOOTER = "scooter"
 
 
 def _is_number(valor) -> bool:

@@ -27,25 +27,32 @@ class VehicleState(str, Enum):
 class MaintenanceTask(str, Enum):
     """Tipo de tarea de `MaintenanceTaskStarted`: decide entre CHARGING y REPAIRING."""
 
-    CHARGE = "CHARGE"
+    RECHARGE = "RECHARGE"
     REPAIR = "REPAIR"
-    INSPECTION = "INSPECTION"
+    REVIEW = "REVIEW"
 
 
-VEHICLE_REGISTERED = "VehicleRegistered"
-VEHICLE_RESERVED = "VehicleReserved"
-RESERVATION_CANCELLED = "ReservationCancelled"
-RESERVATION_EXPIRED = "ReservationExpired"
-RIDE_STARTED = "RideStarted"
-RIDE_FINISHED = "RideFinished"
-VEHICLE_BATTERY_LOW = "VehicleBatteryLow"
-VEHICLE_WITHDRAWN = "VehicleWithdrawnForMaintenance"
-MAINTENANCE_TASK_STARTED = "MaintenanceTaskStarted"
-MAINTENANCE_COMPLETED = "MaintenanceCompleted"
-VEHICLE_RETURNED = "VehicleReturnedToService"
-VEHICLE_RETIRED = "VehicleRetired"
+class VehicleEventType(str, Enum):
+    """Eventos que Disponibilidad recibe sobre un vehículo."""
+
+    REGISTERED = "VehicleRegistered"
+    RESERVED = "VehicleReserved"
+    RESERVATION_CANCELLED = "ReservationCancelled"
+    RESERVATION_EXPIRED = "ReservationExpired"
+    RIDE_STARTED = "RideStarted"
+    RIDE_FINISHED = "RideFinished"
+    BATTERY_LOW = "VehicleBatteryLow"
+    WITHDRAWN = "VehicleWithdrawnForMaintenance"
+    MAINTENANCE_TASK_STARTED = "MaintenanceTaskStarted"
+    MAINTENANCE_COMPLETED = "MaintenanceCompleted"
+    RETURNED = "VehicleReturnedToService"
+    RETIRED = "VehicleRetired"
+    # Cambia la zona, no el estado: no tiene transición.
+    RELOCATION_COMPLETED = "RelocationOrderCompleted"
+
 
 _S = VehicleState
+_E = VehicleEventType
 _T = MaintenanceTask
 
 # Con el vehículo en manos de un usuario, el aviso de batería baja se anota y se aplica al soltarlo.
@@ -53,38 +60,41 @@ _HELD_BY_USER = frozenset({_S.RESERVED, _S.IN_USE})
 
 # (estado actual, evento, tarea) -> estado nuevo. Estado None = el vehículo aún no existe.
 # Lo que no está aquí es ilegal.
-_TRANSITIONS: dict[tuple[VehicleState | None, str, MaintenanceTask | None], VehicleState] = {
-    (None, VEHICLE_REGISTERED, None): _S.AVAILABLE,
-    (_S.AVAILABLE, VEHICLE_RESERVED, None): _S.RESERVED,
-    (_S.RESERVED, RESERVATION_CANCELLED, None): _S.AVAILABLE,
-    (_S.RESERVED, RESERVATION_EXPIRED, None): _S.AVAILABLE,
-    (_S.RESERVED, RIDE_STARTED, None): _S.IN_USE,
-    (_S.IN_USE, RIDE_FINISHED, None): _S.AVAILABLE,
-    (_S.AVAILABLE, VEHICLE_BATTERY_LOW, None): _S.LOW_BATTERY,
+_TRANSITIONS: dict[tuple[VehicleState | None, VehicleEventType, MaintenanceTask | None], VehicleState] = {
+    (None, _E.REGISTERED, None): _S.AVAILABLE,
+    (_S.AVAILABLE, _E.RESERVED, None): _S.RESERVED,
+    (_S.RESERVED, _E.RESERVATION_CANCELLED, None): _S.AVAILABLE,
+    (_S.RESERVED, _E.RESERVATION_EXPIRED, None): _S.AVAILABLE,
+    (_S.RESERVED, _E.RIDE_STARTED, None): _S.IN_USE,
+    (_S.IN_USE, _E.RIDE_FINISHED, None): _S.AVAILABLE,
+    (_S.AVAILABLE, _E.BATTERY_LOW, None): _S.LOW_BATTERY,
     # Avisos que ya no aportan nada: se aceptan sin cambiar nada. Si se rechazaran, un reintento
     # podría aplicarlos más tarde y retirar un vehículo recién cargado. READY_FOR_SERVICE no está
     # a propósito: ahí un aviso puede ser una batería que ha quedado mal.
-    (_S.LOW_BATTERY, VEHICLE_BATTERY_LOW, None): _S.LOW_BATTERY,
-    (_S.WITHDRAWN, VEHICLE_BATTERY_LOW, None): _S.WITHDRAWN,
-    (_S.CHARGING, VEHICLE_BATTERY_LOW, None): _S.CHARGING,
-    (_S.REPAIRING, VEHICLE_BATTERY_LOW, None): _S.REPAIRING,
-    (_S.RETIRED, VEHICLE_BATTERY_LOW, None): _S.RETIRED,
-    (_S.RESERVED, VEHICLE_BATTERY_LOW, None): _S.RESERVED,
-    (_S.IN_USE, VEHICLE_BATTERY_LOW, None): _S.IN_USE,
-    (_S.AVAILABLE, VEHICLE_WITHDRAWN, None): _S.WITHDRAWN,
-    (_S.LOW_BATTERY, VEHICLE_WITHDRAWN, None): _S.WITHDRAWN,
-    (_S.WITHDRAWN, MAINTENANCE_TASK_STARTED, _T.CHARGE): _S.CHARGING,
-    (_S.WITHDRAWN, MAINTENANCE_TASK_STARTED, _T.REPAIR): _S.REPAIRING,
-    (_S.WITHDRAWN, MAINTENANCE_TASK_STARTED, _T.INSPECTION): _S.REPAIRING,
-    (_S.CHARGING, MAINTENANCE_COMPLETED, None): _S.READY_FOR_SERVICE,
-    (_S.REPAIRING, MAINTENANCE_COMPLETED, None): _S.READY_FOR_SERVICE,
-    (_S.READY_FOR_SERVICE, VEHICLE_RETURNED, None): _S.AVAILABLE,
-    (_S.AVAILABLE, VEHICLE_RETIRED, None): _S.RETIRED,
-    (_S.LOW_BATTERY, VEHICLE_RETIRED, None): _S.RETIRED,
-    (_S.WITHDRAWN, VEHICLE_RETIRED, None): _S.RETIRED,
-    (_S.CHARGING, VEHICLE_RETIRED, None): _S.RETIRED,
-    (_S.REPAIRING, VEHICLE_RETIRED, None): _S.RETIRED,
-    (_S.READY_FOR_SERVICE, VEHICLE_RETIRED, None): _S.RETIRED,
+    (_S.LOW_BATTERY, _E.BATTERY_LOW, None): _S.LOW_BATTERY,
+    (_S.WITHDRAWN, _E.BATTERY_LOW, None): _S.WITHDRAWN,
+    (_S.CHARGING, _E.BATTERY_LOW, None): _S.CHARGING,
+    (_S.REPAIRING, _E.BATTERY_LOW, None): _S.REPAIRING,
+    (_S.RETIRED, _E.BATTERY_LOW, None): _S.RETIRED,
+    (_S.RESERVED, _E.BATTERY_LOW, None): _S.RESERVED,
+    (_S.IN_USE, _E.BATTERY_LOW, None): _S.IN_USE,
+    (_S.AVAILABLE, _E.WITHDRAWN, None): _S.WITHDRAWN,
+    (_S.LOW_BATTERY, _E.WITHDRAWN, None): _S.WITHDRAWN,
+    (_S.WITHDRAWN, _E.MAINTENANCE_TASK_STARTED, _T.RECHARGE): _S.CHARGING,
+    (_S.WITHDRAWN, _E.MAINTENANCE_TASK_STARTED, _T.REPAIR): _S.REPAIRING,
+    (_S.WITHDRAWN, _E.MAINTENANCE_TASK_STARTED, _T.REVIEW): _S.REPAIRING,
+    # En plena recarga o revisión aparece una avería y la tarea pasa a ser una reparación.
+    (_S.CHARGING, _E.MAINTENANCE_TASK_STARTED, _T.REPAIR): _S.REPAIRING,
+    (_S.REPAIRING, _E.MAINTENANCE_TASK_STARTED, _T.RECHARGE): _S.CHARGING,
+    (_S.CHARGING, _E.MAINTENANCE_COMPLETED, None): _S.READY_FOR_SERVICE,
+    (_S.REPAIRING, _E.MAINTENANCE_COMPLETED, None): _S.READY_FOR_SERVICE,
+    (_S.READY_FOR_SERVICE, _E.RETURNED, None): _S.AVAILABLE,
+    (_S.AVAILABLE, _E.RETIRED, None): _S.RETIRED,
+    (_S.LOW_BATTERY, _E.RETIRED, None): _S.RETIRED,
+    (_S.WITHDRAWN, _E.RETIRED, None): _S.RETIRED,
+    (_S.CHARGING, _E.RETIRED, None): _S.RETIRED,
+    (_S.REPAIRING, _E.RETIRED, None): _S.RETIRED,
+    (_S.READY_FOR_SERVICE, _E.RETIRED, None): _S.RETIRED,
 }
 
 
@@ -100,7 +110,7 @@ class OperationalStatus:
 
 def next_status(
     current: OperationalStatus | None,
-    event_type: str,
+    event_type: VehicleEventType,
     task: MaintenanceTask | None = None,
 ) -> OperationalStatus:
     """Situación tras aplicar el evento. `current` es None si el vehículo aún no existe."""
@@ -109,9 +119,9 @@ def next_status(
     if new_state is None:
         origen = state.value if state else "sin alta"
         detalle = f" ({task.value})" if task else ""
-        raise IllegalTransition(f"{event_type}{detalle} no es aplicable a un vehículo {origen}")
+        raise IllegalTransition(f"{event_type.value}{detalle} no es aplicable a un vehículo {origen}")
 
-    pending = event_type == VEHICLE_BATTERY_LOW or (current is not None and current.low_battery_pending)
+    pending = event_type == _E.BATTERY_LOW or (current is not None and current.low_battery_pending)
     if new_state in _HELD_BY_USER:
         return OperationalStatus(new_state, low_battery_pending=pending)
     if pending and new_state is _S.AVAILABLE:

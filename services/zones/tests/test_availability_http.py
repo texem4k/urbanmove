@@ -25,7 +25,7 @@ class TestHttpParkingOccupancy(unittest.TestCase):
 
         def responder(peticion):
             peticiones.append(peticion)
-            return httpx.Response(200, json={"zone_id": str(ZONA), "parked": {"BIKE": 3, "SCOOTER": 1}})
+            return httpx.Response(200, json={"zone_id": str(ZONA), "parked": {"bike": 3, "scooter": 1}})
 
         correlation_id = set_correlation_id()
         self.assertEqual(

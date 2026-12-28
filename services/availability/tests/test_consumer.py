@@ -39,17 +39,17 @@ def datos_de_zona(**cambios):
 
 class TestTraductor(unittest.TestCase):
     def test_alta(self):
-        sobre = evento("VehicleRegistered", vehicle_type="SCOOTER", zone_id=CENTRO, modelo="X1")
+        sobre = evento("VehicleRegistered", vehicle_type="scooter", zone_id=CENTRO, modelo="X1")
         v = to_vehicle_event(sobre)
         self.assertEqual((v.event_id, v.correlation_id), (sobre.event_id, sobre.correlation_id))
         self.assertEqual((str(v.vehicle_id), v.vehicle_type, str(v.zone_id)), (BICI, VehicleType.SCOOTER, CENTRO))
 
     def test_tarea_de_mantenimiento(self):
-        v = to_vehicle_event(evento("MaintenanceTaskStarted", task_type="CHARGE"))
-        self.assertEqual(v.task, MaintenanceTask.CHARGE)
+        v = to_vehicle_event(evento("MaintenanceTaskStarted", task_type="RECHARGE"))
+        self.assertEqual(v.task, MaintenanceTask.RECHARGE)
 
     def test_no_se_leen_los_campos_que_no_hacen_falta(self):
-        v = to_vehicle_event(evento("VehicleReserved", vehicle_type="scooter", zone_id="?"))
+        v = to_vehicle_event(evento("VehicleReserved", vehicle_type="SCOOTER", zone_id="?"))
         self.assertEqual((v.vehicle_type, v.zone_id), (None, None))
 
     def test_eventos_de_vehiculo_incorrectos(self):
@@ -58,7 +58,7 @@ class TestTraductor(unittest.TestCase):
             ("VehicleReserved", {"vehicle_id": "x"}, "vehicle_id"),
             ("VehicleReserved", {"vehicle_id": 5}, "vehicle_id"),
             ("VehicleRegistered", {"zone_id": CENTRO}, "vehicle_type"),
-            ("VehicleRegistered", {"zone_id": CENTRO, "vehicle_type": "scooter"}, "vehicle_type"),
+            ("VehicleRegistered", {"zone_id": CENTRO, "vehicle_type": "SCOOTER"}, "vehicle_type"),
             ("RideFinished", {}, "zone_id"),
             ("VehicleReturnedToService", {}, "zone_id"),
             ("RelocationOrderCompleted", {}, "zone_id"),
@@ -108,7 +108,7 @@ class TestConsumidor(unittest.TestCase):
         return guardado.vehicle.status.state
 
     def alta(self):
-        return evento("VehicleRegistered", vehicle_type="BIKE", zone_id=CENTRO)
+        return evento("VehicleRegistered", vehicle_type="bike", zone_id=CENTRO)
 
     def test_recorrido_completo_desde_la_cola(self):
         self.enviar(
@@ -119,7 +119,7 @@ class TestConsumidor(unittest.TestCase):
             evento("VehicleBatteryLow"),
             evento("RideFinished", zone_id=PUERTO),
             evento("VehicleWithdrawnForMaintenance"),
-            evento("MaintenanceTaskStarted", task_type="CHARGE"),
+            evento("MaintenanceTaskStarted", task_type="RECHARGE"),
             evento("MaintenanceCompleted"),
             evento("VehicleReturnedToService", zone_id=CENTRO),
         )
@@ -158,7 +158,7 @@ class TestConsumidor(unittest.TestCase):
         self.enviar(
             self.alta(),
             evento("VehicleWithdrawnForMaintenance"),
-            evento("MaintenanceTaskStarted", task_type="CHARGE"),
+            evento("MaintenanceTaskStarted", task_type="RECHARGE"),
             evento("VehicleBatteryLow"),
             evento("MaintenanceCompleted"),
             evento("VehicleReturnedToService", zone_id=CENTRO),
@@ -168,7 +168,7 @@ class TestConsumidor(unittest.TestCase):
         self.assertEqual(self.estado(), VehicleState.AVAILABLE)
 
     def test_datos_incorrectos_no_se_confirman(self):
-        self.enviar(evento("VehicleRegistered", vehicle_type="scooter", zone_id=CENTRO))
+        self.enviar(evento("VehicleRegistered", vehicle_type="SCOOTER", zone_id=CENTRO))
         with self.assertLogs("consumer", "WARNING"):
             self.consumidor.process_batch()
         self.assertEqual(self.reintentos(), ["VehicleRegistered"])

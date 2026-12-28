@@ -10,8 +10,9 @@ from uuid import UUID
 
 from urbanmove_shared.ports import TOPIC_INTERACTIONS, EventPublisher
 
-from domain.events import RELOCATION_COMPLETED, VehicleEvent, availability_changed, availability_searched
+from domain.events import VehicleEvent, availability_changed, availability_searched
 from domain.occupancy import ZoneLimits, ZoneOccupancy, count
+from domain.state_machine import VehicleEventType
 from domain.vehicle import Vehicle, apply_event, register, relocate
 from ports import AvailabilityRepository
 
@@ -46,11 +47,11 @@ class AvailabilityUseCases:
         """
         contexto = {
             "event_id": event.event_id,
-            "event_type": event.event_type,
+            "event_type": event.event_type.value,
             "vehicle_id": str(event.vehicle_id),
         }
         if self._repository.was_processed(event.event_id):
-            logger.info("evento repetido, ya aplicado: %s", event.event_type, extra=contexto)
+            logger.info("evento repetido, ya aplicado: %s", event.event_type.value, extra=contexto)
             return
         stored = self._repository.get_vehicle(event.vehicle_id)
         before = stored.vehicle if stored else None
@@ -68,7 +69,7 @@ class AvailabilityUseCases:
         )
         logger.info(
             "evento aplicado: %s, %s -> %s",
-            event.event_type,
+            event.event_type.value,
             before.status.state.value if before else "sin alta",
             after.status.state.value,
             extra={**contexto, "zone_id": str(after.zone_id) if after.zone_id else None},
@@ -107,6 +108,6 @@ class AvailabilityUseCases:
     def _next_vehicle(before: Vehicle | None, event: VehicleEvent) -> Vehicle:
         if before is None:
             return register(event.vehicle_id, event.vehicle_type, event.event_type, event.zone_id)
-        if event.event_type == RELOCATION_COMPLETED:
+        if event.event_type == VehicleEventType.RELOCATION_COMPLETED:
             return relocate(before, event.zone_id)
         return apply_event(before, event.event_type, task=event.task, zone_id=event.zone_id)

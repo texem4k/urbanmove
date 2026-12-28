@@ -22,12 +22,12 @@ ZONES = [(TRIANA, "Triana", 5, 3), (VEGUETA, "Vegueta", 10, 6)]
 
 # (id, tipo, zona). Triana queda llena de bicis, pero caben patinetes.
 VEHICLES = [
-    ("20000000-0000-4000-8000-000000000001", "BIKE", TRIANA),
-    ("20000000-0000-4000-8000-000000000002", "BIKE", TRIANA),
-    ("20000000-0000-4000-8000-000000000003", "BIKE", TRIANA),
-    ("30000000-0000-4000-8000-000000000001", "SCOOTER", TRIANA),
-    ("20000000-0000-4000-8000-000000000004", "BIKE", VEGUETA),
-    ("30000000-0000-4000-8000-000000000002", "SCOOTER", VEGUETA),
+    ("20000000-0000-4000-8000-000000000001", "bike", TRIANA),
+    ("20000000-0000-4000-8000-000000000002", "bike", TRIANA),
+    ("20000000-0000-4000-8000-000000000003", "bike", TRIANA),
+    ("30000000-0000-4000-8000-000000000001", "scooter", TRIANA),
+    ("20000000-0000-4000-8000-000000000004", "bike", VEGUETA),
+    ("30000000-0000-4000-8000-000000000002", "scooter", VEGUETA),
 ]
 
 
@@ -50,14 +50,14 @@ EXAMPLES = {
         _example("RideFinished", "aparca en Vegueta", vehicle_id=_BIKE, zone_id=VEGUETA),
         _example("VehicleBatteryLow", "aviso de batería baja", vehicle_id=_BIKE),
         _example("VehicleWithdrawnForMaintenance", "el equipo la recoge", vehicle_id=_BIKE),
-        _example("MaintenanceTaskStarted", "empieza la carga (o REPAIR, INSPECTION)",
-                 vehicle_id=_BIKE, task_type="CHARGE"),
+        _example("MaintenanceTaskStarted", "empieza la carga (o REPAIR, REVIEW)",
+                 vehicle_id=_BIKE, task_type="RECHARGE"),
         _example("MaintenanceCompleted", "termina el trabajo", vehicle_id=_BIKE),
         _example("VehicleReturnedToService", "vuelve a la calle en Triana", vehicle_id=_BIKE, zone_id=TRIANA),
         _example("RelocationOrderCompleted", "la mueven a Vegueta", vehicle_id=_BIKE, zone_id=VEGUETA),
         _example("VehicleRetired", "baja definitiva", vehicle_id=_BIKE),
         _example("VehicleRegistered", "alta de una bici nueva en Vegueta",
-                 vehicle_id=_NEW_BIKE, vehicle_type="BIKE", zone_id=VEGUETA),
+                 vehicle_id=_NEW_BIKE, vehicle_type="bike", zone_id=VEGUETA),
         _example("ZoneCreated", "zona nueva", zone_id="10000000-0000-4000-8000-000000000099",
                  name="Guanarteme", capacity=10, active=True,
                  parking_restrictions={"max_per_vehicle_type": 6}),

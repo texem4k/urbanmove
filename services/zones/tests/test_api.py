@@ -6,6 +6,7 @@ Ejecutar en PowerShell, desde `urbanmove/`:
     $env:PYTHONPATH = "services\zones;shared"; $env:PYTHONIOENCODING = "utf-8"; .\.venv\Scripts\python.exe -m unittest discover -s services\zones\tests -v
 """
 import unittest
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
@@ -14,6 +15,7 @@ from adapters.memory import InMemoryParkingOccupancy, InMemoryZoneRepository
 from api import create_app
 from domain.events import ZONE_CREATED, ZONE_UPDATED
 from domain.zone import Zone
+from ports import StoredZone
 from test_zones import AREA, BIKE, SCOOTER, zona
 
 AREA_JSON = {"x": -15.4134, "y": 28.1235, "radius_m": 500.0}
@@ -39,7 +41,7 @@ class ApiTestCase(unittest.TestCase):
     def _guardar(self, nombre="Centro", capacidad=10, active=True) -> Zone:
         """Mete una zona directamente en el repositorio, sin pasar por save (no queda registro)."""
         z = zona(nombre, capacidad, active)
-        self.repo.zones[z.id] = z
+        self.repo.zones[z.id] = StoredZone(z, 1)
         return z
 
 
@@ -199,7 +201,7 @@ class TestActualizar(ApiTestCase):
         r = self.client.patch(f"/zones/{z.id}", json={"capacity": -1})
         self.assertEqual(r.status_code, 422)
         self.assertEqual(self.repo.save_calls, [])
-        self.assertEqual(self.repo.get(z.id), z)
+        self.assertEqual(self.repo.get(z.id).zone, z)
 
     def test_tipos_incorrectos_y_campos_extra_dan_422(self):
         z = self._guardar()
@@ -219,7 +221,7 @@ class TestActualizar(ApiTestCase):
                 r = self.client.patch(f"/zones/{z.id}", json=body)
                 self.assertEqual(r.status_code, 422)
                 self.assertEqual(self.repo.save_calls, [])
-                self.assertEqual(self.repo.get(z.id), z)
+                self.assertEqual(self.repo.get(z.id).zone, z)
 
     def test_bajar_capacidad_por_debajo_de_lo_aparcado_da_409(self):
         z = self._guardar(capacidad=10)
@@ -228,7 +230,7 @@ class TestActualizar(ApiTestCase):
         self.assertEqual(r.status_code, 409)
         self.assertIsInstance(r.json()["detail"], str)
         self.assertEqual(self.repo.save_calls, [])
-        self.assertEqual(self.repo.get(z.id), z)
+        self.assertEqual(self.repo.get(z.id).zone, z)
 
     def test_bajar_capacidad_si_cabe_da_200(self):
         z = self._guardar(capacidad=10)
@@ -281,6 +283,22 @@ class TestBaja(ApiTestCase):
         r = self.client.delete(f"/zones/{uuid4()}")
         self.assertEqual(r.status_code, 404)
         self.assertEqual(self.repo.save_calls, [])
+
+
+class TestPeticionesSimultaneas(ApiTestCase):
+    def test_si_la_zona_ha_cambiado_desde_que_se_cargo_da_409(self):
+        for metodo, extra in [("PATCH", {"json": {"name": "Otro"}}), ("DELETE", {})]:
+            with self.subTest(metodo=metodo):
+                z = self._guardar()
+                antigua = self.repo.get(z.id)
+                cambiada = StoredZone(zona("Norte", id=z.id), antigua.version + 1)
+                self.repo.zones[z.id] = cambiada
+                with patch.object(self.repo, "get", return_value=antigua):
+                    r = self.client.request(metodo, f"/zones/{z.id}", **extra)
+                self.assertEqual(r.status_code, 409)
+                self.assertIsInstance(r.json()["detail"], str)
+                self.assertEqual(self.repo.get(z.id), cambiada)
+                self.assertEqual(self.repo.save_calls, [])
 
 
 class TestCorrelationId(ApiTestCase):

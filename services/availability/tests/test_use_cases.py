@@ -10,7 +10,7 @@ from urbanmove_shared.adapters.memory.sqs_consumer import InMemoryBus
 from adapters.memory import InMemoryAvailabilityRepository
 from domain.events import VehicleEvent
 from domain.occupancy import ZoneLimits
-from domain.state_machine import IllegalTransition, VehicleState
+from domain.state_machine import IllegalTransition, VehicleEventType, VehicleState
 from domain.vehicle import InvalidVehicle, VehicleType
 from ports import AvailabilityRepository, ConcurrentUpdate
 from use_cases import AvailabilityUseCases, VehicleNotFound, ZoneNotFound
@@ -27,7 +27,7 @@ class Base(unittest.TestCase):
         self.bici = uuid4()
 
     def evento(self, tipo, vehiculo=None, **datos):
-        return VehicleEvent(str(uuid4()), tipo, str(uuid4()), vehiculo or self.bici, **datos)
+        return VehicleEvent(str(uuid4()), VehicleEventType(tipo), str(uuid4()), vehiculo or self.bici, **datos)
 
     def aplicar(self, tipo, vehiculo=None, **datos):
         evento = self.evento(tipo, vehiculo, **datos)
@@ -56,7 +56,7 @@ class TestEventosDeVehiculo(Base):
             emitido.data,
             {
                 "vehicle_id": str(self.bici),
-                "vehicle_type": "BIKE",
+                "vehicle_type": "bike",
                 "state": "AVAILABLE",
                 "previous_state": None,
                 "zone_id": str(CENTRO),
@@ -241,7 +241,7 @@ class TestConsultas(Base):
         self.assertEqual((topico, evento.event_type), ("interactions", "AvailabilitySearched"))
         self.assertEqual(
             evento.data,
-            {"zone_id": str(CENTRO), "results_count": 1, "available": {"BIKE": 0, "SCOOTER": 1}},
+            {"zone_id": str(CENTRO), "results_count": 1, "available": {"bike": 0, "scooter": 1}},
         )
 
     def test_consultar_aparcamiento_no_cuenta_como_demanda(self):

@@ -61,8 +61,8 @@ class TestServicioEnMarcha(unittest.TestCase):
 
     def test_datos_de_ejemplo(self):
         datos = self.cliente.get(f"/availability/zones/{dev.TRIANA}/parking").json()
-        self.assertEqual(datos["parked"], {"BIKE": 3, "SCOOTER": 1})
-        self.assertEqual(datos["full"], {"BIKE": True, "SCOOTER": False})
+        self.assertEqual(datos["parked"], {"bike": 3, "scooter": 1})
+        self.assertEqual(datos["full"], {"bike": True, "scooter": False})
 
     def test_un_evento_enviado_cambia_el_estado(self):
         r = self.cliente.post(

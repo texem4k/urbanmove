@@ -8,6 +8,7 @@ test_api.py, que necesita FastAPI: se ejecuta con el intérprete del venv. En Po
 import dataclasses
 import json
 import unittest
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 from urbanmove_shared.envelope import Envelope
@@ -31,7 +32,7 @@ from domain.zone import (
     ZoneInactive,
     ZoneNotFound,
 )
-from ports import OccupancyUnavailable, ParkingOccupancy, ZoneRepository
+from ports import ConcurrentUpdate, OccupancyUnavailable, ParkingOccupancy, ZoneRepository
 from use_cases import ZoneUseCases
 
 BIKE, SCOOTER = VehicleType.BIKE, VehicleType.SCOOTER
@@ -169,7 +170,7 @@ class TestParkingRestrictions(unittest.TestCase):
     def test_un_tipo_por_encima_del_maximo(self):
         motivos = ParkingRestrictions(10).violations({BIKE: 7, SCOOTER: 0})
         self.assertEqual(len(motivos), 1)
-        self.assertIn("BIKE", motivos[0])
+        self.assertIn("bike", motivos[0])
 
     def test_total_por_encima_de_la_capacidad(self):
         # 6 y 6 respetan el máximo por tipo, pero 12 no caben en 10 plazas.
@@ -179,7 +180,7 @@ class TestParkingRestrictions(unittest.TestCase):
 
     def test_varios_motivos_a_la_vez(self):
         motivos = ParkingRestrictions(5).violations({BIKE: 4, SCOOTER: 4})
-        self.assertEqual(len(motivos), 3)  # total, BIKE y SCOOTER
+        self.assertEqual(len(motivos), 3)  # total, bike y scooter
 
 
 class TestEventos(unittest.TestCase):
@@ -241,7 +242,7 @@ class TestZoneUseCases(unittest.TestCase):
         self.assertEqual(z.capacity, 10)
         self.assertEqual(z.operating_area, AREA)
         self.assertTrue(z.active)
-        self.assertEqual(self.repo.get(z.id), z)
+        self.assertEqual(self.repo.get(z.id).zone, z)
 
     def test_crear_zona_guarda_una_vez_con_evento_zone_created(self):
         z = self.casos.create_zone("Centro", 10, AREA)
@@ -295,7 +296,7 @@ class TestZoneUseCases(unittest.TestCase):
         self.assertEqual(len(self.repo.save_calls), 1)
         guardada, eventos = self.repo.save_calls[0]
         self.assertEqual(guardada, nueva)
-        self.assertEqual(self.repo.get(z.id), nueva)
+        self.assertEqual(self.repo.get(z.id).zone, nueva)
         self.assertEqual(len(eventos), 1)
         self.assertEqual(eventos[0].event_type, ZONE_UPDATED)
         self.assertEqual(eventos[0].data, zone_data(nueva))
@@ -318,14 +319,14 @@ class TestZoneUseCases(unittest.TestCase):
         with self.assertRaises(InvalidZone):
             self.casos.update_zone(z.id, capacity=-1)
         self.assertEqual(self.repo.save_calls, [])
-        self.assertEqual(self.repo.get(z.id), z)
+        self.assertEqual(self.repo.get(z.id).zone, z)
 
     def test_el_area_no_se_puede_actualizar(self):
         z = self._zona_guardada()
         with self.assertRaises(TypeError):
             self.casos.update_zone(z.id, operating_area=OperatingArea(x=0, y=0, radius_m=1))
         self.assertEqual(self.repo.save_calls, [])
-        self.assertEqual(self.repo.get(z.id).operating_area, AREA)
+        self.assertEqual(self.repo.get(z.id).zone.operating_area, AREA)
 
     def test_actualizar_zona_inactiva_lanza_zone_inactive(self):
         z = self._zona_guardada()
@@ -334,7 +335,7 @@ class TestZoneUseCases(unittest.TestCase):
         with self.assertRaises(ZoneInactive):
             self.casos.update_zone(z.id, name="Otro")
         self.assertEqual(self.repo.save_calls, [])
-        self.assertEqual(self.repo.get(z.id).name, z.name)
+        self.assertEqual(self.repo.get(z.id).zone.name, z.name)
 
     def test_actualizar_zona_inexistente(self):
         with self.assertRaises(ZoneNotFound):
@@ -356,7 +357,7 @@ class TestZoneUseCases(unittest.TestCase):
         with self.assertRaises(CapacityBelowOccupancy):
             self.casos.update_zone(z.id, capacity=7)
         self.assertEqual(self.repo.save_calls, [])
-        self.assertEqual(self.repo.get(z.id), z)
+        self.assertEqual(self.repo.get(z.id).zone, z)
 
     def test_bajar_capacidad_dejando_un_tipo_sobre_el_maximo_falla(self):
         z = self._zona_guardada(capacidad=10)
@@ -385,7 +386,7 @@ class TestZoneUseCases(unittest.TestCase):
         self.ocupacion.parked[z.id] = {BIKE: 6, SCOOTER: 4}
         with self.assertRaises(CapacityBelowOccupancy):
             self.casos.update_zone(z.id, name="Norte", capacity=9)
-        self.assertEqual(self.repo.get(z.id).name, "Centro")
+        self.assertEqual(self.repo.get(z.id).zone.name, "Centro")
 
     # deactivate_zone
     def test_desactivar_guarda_zone_updated_con_active_false(self):
@@ -415,6 +416,48 @@ class TestZoneUseCases(unittest.TestCase):
         with self.assertRaises(ZoneNotFound):
             self.casos.deactivate_zone(uuid4())
         self.assertEqual(self.repo.save_calls, [])
+
+    # Dos peticiones a la vez: la segunda llega cuando la primera ya ha cargado la zona.
+    def _al_consultar_ocupacion(self, accion):
+        def parked_by_type(zone_id):
+            accion()
+            return {}
+        self.ocupacion.parked_by_type = parked_by_type
+
+    def test_un_cambio_no_reactiva_la_zona_dada_de_baja_a_la_vez(self):
+        z = self._zona_guardada(capacidad=10)
+        self._al_consultar_ocupacion(lambda: self.casos.deactivate_zone(z.id))
+        with self.assertRaises(ConcurrentUpdate):
+            self.casos.update_zone(z.id, capacity=5)
+        final = self.repo.get(z.id).zone
+        self.assertEqual((final.active, final.capacity), (False, 10))
+        self.assertEqual(len(self.repo.save_calls), 1)  # solo la baja
+
+    def test_un_cambio_no_pisa_otro_cambio_a_la_vez(self):
+        z = self._zona_guardada(capacidad=10)
+        self._al_consultar_ocupacion(lambda: self.casos.update_zone(z.id, name="Norte"))
+        with self.assertRaises(ConcurrentUpdate):
+            self.casos.update_zone(z.id, capacity=5)
+        final = self.repo.get(z.id).zone
+        self.assertEqual((final.name, final.capacity), ("Norte", 10))
+        self.assertEqual(len(self.repo.save_calls), 1)
+
+    def test_una_baja_no_pisa_un_cambio_a_la_vez_y_se_puede_repetir(self):
+        z = self._zona_guardada()
+        antigua = self.repo.get(z.id)
+        self.casos.update_zone(z.id, name="Norte")
+        with patch.object(self.repo, "get", return_value=antigua):
+            with self.assertRaises(ConcurrentUpdate):
+                self.casos.deactivate_zone(z.id)
+        self.assertTrue(self.repo.get(z.id).zone.active)
+        final = self.casos.deactivate_zone(z.id)
+        self.assertEqual((final.name, final.active), ("Norte", False))
+
+    def test_la_version_empieza_en_1_y_sube_al_guardar(self):
+        z = self._zona_guardada()
+        self.assertEqual(self.repo.get(z.id).version, 1)
+        self.casos.update_zone(z.id, name="Norte")
+        self.assertEqual(self.repo.get(z.id).version, 2)
 
 
 if __name__ == "__main__":

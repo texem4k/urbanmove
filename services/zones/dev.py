@@ -22,4 +22,4 @@ SAMPLE_ZONES = [
 
 def save_sample_zones(repository: ZoneRepository) -> None:
     for zone in SAMPLE_ZONES:
-        repository.save(zone, [])
+        repository.save(zone, [], expected_version=0)

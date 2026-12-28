@@ -14,41 +14,22 @@ from uuid import UUID
 
 from urbanmove_shared.envelope import Envelope
 
-from domain.events import RELOCATION_COMPLETED, VehicleEvent
+from domain.events import VehicleEvent
 from domain.occupancy import ZoneLimits
-from domain.state_machine import (
-    MAINTENANCE_COMPLETED,
-    MAINTENANCE_TASK_STARTED,
-    RESERVATION_CANCELLED,
-    RESERVATION_EXPIRED,
-    RIDE_FINISHED,
-    RIDE_STARTED,
-    VEHICLE_BATTERY_LOW,
-    VEHICLE_REGISTERED,
-    VEHICLE_RESERVED,
-    VEHICLE_RETIRED,
-    VEHICLE_RETURNED,
-    VEHICLE_WITHDRAWN,
-    MaintenanceTask,
-)
+from domain.state_machine import MaintenanceTask, VehicleEventType
 from domain.vehicle import VehicleType
 
 ZONE_EVENTS = frozenset({"ZoneCreated", "ZoneUpdated"})
 
 # Eventos que dejan el vehículo en una zona: necesitan `zone_id`.
-_WITH_ZONE = frozenset({VEHICLE_REGISTERED, RIDE_FINISHED, VEHICLE_RETURNED, RELOCATION_COMPLETED})
+_WITH_ZONE = frozenset({
+    VehicleEventType.REGISTERED,
+    VehicleEventType.RIDE_FINISHED,
+    VehicleEventType.RETURNED,
+    VehicleEventType.RELOCATION_COMPLETED,
+})
 
-VEHICLE_EVENTS = _WITH_ZONE | {
-    VEHICLE_RESERVED,
-    RESERVATION_CANCELLED,
-    RESERVATION_EXPIRED,
-    RIDE_STARTED,
-    VEHICLE_BATTERY_LOW,
-    VEHICLE_WITHDRAWN,
-    MAINTENANCE_TASK_STARTED,
-    MAINTENANCE_COMPLETED,
-    VEHICLE_RETIRED,
-}
+VEHICLE_EVENTS = frozenset(VehicleEventType)
 
 # "Cualquier clase Enum": permite anotar que `_enum` devuelve el mismo tipo que recibe.
 EnumType = TypeVar("EnumType", bound=Enum)
@@ -62,15 +43,18 @@ class InvalidEvent(ValueError):
 
 
 def to_vehicle_event(envelope: Envelope) -> VehicleEvent:
-    data, event_type = envelope.data, envelope.event_type
+    """El tipo de evento tiene que ser uno de VEHICLE_EVENTS."""
+    data, event_type = envelope.data, VehicleEventType(envelope.event_type)
+    is_registration = event_type == VehicleEventType.REGISTERED
+    is_task_start = event_type == VehicleEventType.MAINTENANCE_TASK_STARTED
     return VehicleEvent(
         event_id=envelope.event_id,
         event_type=event_type,
         correlation_id=envelope.correlation_id,
         vehicle_id=_uuid(data, "vehicle_id"),
-        vehicle_type=_enum(data, "vehicle_type", VehicleType) if event_type == VEHICLE_REGISTERED else None,
+        vehicle_type=_enum(data, "vehicle_type", VehicleType) if is_registration else None,
         zone_id=_uuid(data, "zone_id") if event_type in _WITH_ZONE else None,
-        task=_enum(data, "task_type", MaintenanceTask) if event_type == MAINTENANCE_TASK_STARTED else None,
+        task=_enum(data, "task_type", MaintenanceTask) if is_task_start else None,
     )
 
 

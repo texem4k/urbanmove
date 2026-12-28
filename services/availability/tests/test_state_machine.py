@@ -12,6 +12,7 @@ from domain.state_machine import (
     IllegalTransition,
     MaintenanceTask,
     OperationalStatus,
+    VehicleEventType,
     VehicleState,
     next_status,
 )
@@ -34,8 +35,9 @@ TABLA_DEL_PLAN = [
     (["REPAIRING"], "VehicleBatteryLow", [None], "REPAIRING"),
     (["RETIRED"], "VehicleBatteryLow", [None], "RETIRED"),
     (["AVAILABLE", "LOW_BATTERY"], "VehicleWithdrawnForMaintenance", [None], "WITHDRAWN"),
-    (["WITHDRAWN"], "MaintenanceTaskStarted", ["CHARGE"], "CHARGING"),
-    (["WITHDRAWN"], "MaintenanceTaskStarted", ["REPAIR", "INSPECTION"], "REPAIRING"),
+    (["WITHDRAWN"], "MaintenanceTaskStarted", ["RECHARGE"], "CHARGING"),
+    (["WITHDRAWN"], "MaintenanceTaskStarted", ["REPAIR", "REVIEW"], "REPAIRING"),
+    (["CHARGING", "REPAIRING"], "MaintenanceTaskStarted", ["REPAIR"], "REPAIRING"),
     (["CHARGING", "REPAIRING"], "MaintenanceCompleted", [None], "READY_FOR_SERVICE"),
     (["READY_FOR_SERVICE"], "VehicleReturnedToService", [None], "AVAILABLE"),
     (
@@ -62,7 +64,7 @@ def situacion(estado, pendiente=False):
 
 
 def aplicar(estado, evento, tarea=None, pendiente=False):
-    return next_status(situacion(estado, pendiente), evento, tarea and MaintenanceTask(tarea))
+    return next_status(situacion(estado, pendiente), VehicleEventType(evento), tarea and MaintenanceTask(tarea))
 
 
 class TestTabla(unittest.TestCase):
@@ -130,11 +132,11 @@ class TestRecorridos(unittest.TestCase):
             ("RideStarted", None),
             ("RideFinished", None),
             ("VehicleWithdrawnForMaintenance", None),
-            ("MaintenanceTaskStarted", MaintenanceTask.CHARGE),
+            ("MaintenanceTaskStarted", MaintenanceTask.RECHARGE),
             ("MaintenanceCompleted", None),
             ("VehicleReturnedToService", None),
         ]:
-            actual = next_status(actual, evento, tarea)
+            actual = next_status(actual, VehicleEventType(evento), tarea)
         self.assertEqual(actual, situacion("AVAILABLE"))  # sin aviso pendiente tras recargar
 
 

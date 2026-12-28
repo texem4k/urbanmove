@@ -12,6 +12,7 @@ from adapters.memory import InMemoryAvailabilityRepository
 from api import create_app
 from domain.events import VehicleEvent
 from domain.occupancy import ZoneLimits
+from domain.state_machine import VehicleEventType
 from domain.vehicle import VehicleType
 from use_cases import AvailabilityUseCases
 
@@ -32,7 +33,7 @@ class ApiTestCase(unittest.TestCase):
         self.aplicar("VehicleReserved", self.bici)
 
     def aplicar(self, evento, vehiculo, **datos):
-        self.casos.apply_vehicle_event(VehicleEvent(str(uuid4()), evento, str(uuid4()), vehiculo, **datos))
+        self.casos.apply_vehicle_event(VehicleEvent(str(uuid4()), VehicleEventType(evento), str(uuid4()), vehiculo, **datos))
 
     def alta(self, tipo):
         vehiculo = uuid4()
@@ -47,7 +48,7 @@ class TestApi(ApiTestCase):
     def test_buscar_vehiculo_responde_y_cuenta_como_demanda(self):
         r = self.client.get(f"/availability/zones/{CENTRO}")
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json(), {"zone_id": str(CENTRO), "available": {"BIKE": 2, "SCOOTER": 1}})
+        self.assertEqual(r.json(), {"zone_id": str(CENTRO), "available": {"bike": 2, "scooter": 1}})
         self.assertEqual([e.event_type for _, e in self.bus.published], ["AvailabilitySearched"])
 
     def test_la_busqueda_se_publica_despues_de_responder(self):
@@ -78,7 +79,7 @@ class TestApi(ApiTestCase):
         client = TestClient(create_app(self.repo, PublicadorRoto()))
         with self.assertLogs("use_cases", "WARNING"):
             r = client.get(f"/availability/zones/{CENTRO}")
-        self.assertEqual((r.status_code, r.json()["available"]), (200, {"BIKE": 2, "SCOOTER": 1}))
+        self.assertEqual((r.status_code, r.json()["available"]), (200, {"bike": 2, "scooter": 1}))
 
     def test_parking_responde_y_no_cuenta_como_demanda(self):
         r = self.client.get(f"/availability/zones/{CENTRO}/parking")
@@ -89,8 +90,8 @@ class TestApi(ApiTestCase):
                 "zone_id": str(CENTRO),
                 "capacity": 5,
                 "max_per_vehicle_type": 3,
-                "parked": {"BIKE": 3, "SCOOTER": 1},
-                "full": {"BIKE": True, "SCOOTER": False},
+                "parked": {"bike": 3, "scooter": 1},
+                "full": {"bike": True, "scooter": False},
             },
         )
         self.assertEqual(self.bus.published, [])
@@ -100,7 +101,7 @@ class TestApi(ApiTestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(
             r.json(),
-            {"id": str(self.bici), "vehicle_type": "BIKE", "state": "RESERVED", "zone_id": str(CENTRO)},
+            {"id": str(self.bici), "vehicle_type": "bike", "state": "RESERVED", "zone_id": str(CENTRO)},
         )
 
     def test_vehiculo_en_viaje_no_tiene_zona(self):

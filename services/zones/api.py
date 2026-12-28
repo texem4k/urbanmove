@@ -20,7 +20,7 @@ from domain.zone import (
     ZoneInactive,
     ZoneNotFound,
 )
-from ports import OccupancyUnavailable, ParkingOccupancy, ZoneRepository
+from ports import ConcurrentUpdate, OccupancyUnavailable, ParkingOccupancy, ZoneRepository
 from use_cases import ZoneUseCases
 
 CORRELATION_HEADER = "X-Correlation-Id"
@@ -128,6 +128,10 @@ def create_app(repository: ZoneRepository, occupancy: ParkingOccupancy) -> FastA
     async def _capacity_below_occupancy(request: Request, exc: CapacityBelowOccupancy) -> JSONResponse:
         return JSONResponse(status_code=409, content={"detail": str(exc)})
 
+    @app.exception_handler(ConcurrentUpdate)
+    async def _concurrent_update(request: Request, exc: ConcurrentUpdate) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
     @app.exception_handler(OccupancyUnavailable)
     async def _occupancy_unavailable(request: Request, exc: OccupancyUnavailable) -> JSONResponse:
         # Sin saber lo aparcado no se baja la capacidad: mejor no cambiar nada.
@@ -156,10 +160,10 @@ def create_app(repository: ZoneRepository, occupancy: ParkingOccupancy) -> FastA
 
     @app.get("/zones/{zone_id}", response_model=ZoneOut)
     def get_zone(zone_id: UUID) -> ZoneOut:
-        zone = repository.get(zone_id)
-        if zone is None:
+        stored = repository.get(zone_id)
+        if stored is None:
             raise ZoneNotFound(f"no existe la zona {zone_id}")
-        return ZoneOut.from_zone(zone)
+        return ZoneOut.from_zone(stored.zone)
 
     @app.patch("/zones/{zone_id}", response_model=ZoneOut)
     def update_zone(zone_id: UUID, body: ZonePatch) -> ZoneOut:

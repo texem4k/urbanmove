@@ -8,6 +8,7 @@ from domain.state_machine import (
     IllegalTransition,
     MaintenanceTask,
     OperationalStatus,
+    VehicleEventType,
     VehicleState,
     next_status,
 )
@@ -18,8 +19,8 @@ class InvalidVehicle(ValueError):
 
 
 class VehicleType(str, Enum):
-    BIKE = "BIKE"
-    SCOOTER = "SCOOTER"
+    BIKE = "bike"
+    SCOOTER = "scooter"
 
 
 # Estados en los que el vehículo está en la calle ocupando plaza en una zona.
@@ -55,14 +56,16 @@ class Vehicle:
         return self.status.state in PARKED_STATES
 
 
-def register(vehicle_id: UUID, vehicle_type: VehicleType, event_type: str, zone_id: UUID | None) -> Vehicle:
+def register(
+    vehicle_id: UUID, vehicle_type: VehicleType, event_type: VehicleEventType, zone_id: UUID | None
+) -> Vehicle:
     """Primer evento de un vehículo desconocido. Solo es legal si es el alta."""
     return Vehicle(vehicle_id, vehicle_type, next_status(None, event_type), zone_id)
 
 
 def apply_event(
     vehicle: Vehicle,
-    event_type: str,
+    event_type: VehicleEventType,
     *,
     task: MaintenanceTask | None = None,
     zone_id: UUID | None = None,
