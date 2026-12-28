@@ -98,11 +98,14 @@ class MaintenanceService:
         return self._guardar(actor, order, nueva, "MaintenanceCompleted", reason=order.reason.value,
                              **_datos_tarea(task))
 
-    def return_to_service(self, actor: Actor, order_id: str) -> Order:
-        """El vehículo vuelve a estar disponible y la orden se cierra: admite una orden nueva."""
+    def return_to_service(self, actor: Actor, order_id: str, zone_id: str | None = None) -> Order:
+        """El vehículo vuelve a estar disponible y la orden se cierra: admite una orden nueva.
+
+        `zone_id`: dónde se deja, si no es la zona de la orden.
+        """
         order = self._preparar(actor, order_id, OrderStatus.COMPLETED)
         nueva = replace(order, status=OrderStatus.RETURNED, updated_at=self._clock.now(),
-                        returned_by=actor.user_ref)
+                        returned_by=actor.user_ref, zone_id=zone_id or order.zone_id)
         return self._guardar(actor, order, nueva, "VehicleReturnedToService")
 
     def _empezar(self, actor: Actor, order: Order, kind: TaskKind, description: str | None) -> Order:

@@ -278,6 +278,18 @@ def test_devolver_al_servicio_libera_el_vehiculo(ctx):
                                                                                           order.order_id]
 
 
+def test_se_puede_devolver_en_otra_zona(ctx):
+    """P. ej., la batería baja salta en un viaje que acaba en otra zona."""
+    order = avanzar(ctx, abrir(ctx, zone_id="triana"), OrderStatus.COMPLETED)
+    ctx.clock.advance(timedelta(seconds=1))
+    devuelta = ctx.service.return_to_service(LEO, order.order_id, "vegueta")
+    assert devuelta == replace(order, status=OrderStatus.RETURNED, updated_at=ctx.clock.now(), returned_by="leo",
+                               zone_id="vegueta")
+    assert ctx.service.get_order(LEO, order.order_id) == devuelta
+    assert [e.data["zone_id"] for e in ctx.events()] == ["triana"] * 4 + ["vegueta"]
+    abrir(ctx, zone_id="vegueta")  # el vehículo admite una orden nueva
+
+
 ACCIONES = {
     OrderStatus.WITHDRAWN: lambda ctx, order_id: ctx.service.withdraw(LEO, order_id),
     OrderStatus.IN_PROGRESS: lambda ctx, order_id: ctx.service.start_task(LEO, order_id),

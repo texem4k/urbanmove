@@ -23,7 +23,7 @@ from urbanmove_shared.ports import TOPIC_DOMAIN
 from urbanmove_shared.transactions import Delete, Put, TransactionalTable, TransactionCanceled, Update
 
 ENTITY = "ORDER"
-_INMUTABLES = ("PK", "SK", "entity", "list_key", "order_id", "vehicle_id", "vehicle_type", "zone_id", "reason",
+_INMUTABLES = ("PK", "SK", "entity", "list_key", "order_id", "vehicle_id", "vehicle_type", "reason",
                "created_by", "created_at", "description")
 
 

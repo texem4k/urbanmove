@@ -93,6 +93,34 @@ def test_recarga_que_acaba_en_reparacion(client, auth):
     assert (resp.status_code, resp.json()["status"]) == (200, "COMPLETED")
 
 
+def _orden_completada(client, auth):
+    url = "/maintenance/orders/" + client.post("/maintenance/orders", json=ORDEN, headers=auth()).json()["order_id"]
+    client.post(f"{url}/withdraw", headers=auth())
+    task_id = client.post(f"{url}/start-task", headers=auth()).json()["task"]["task_id"]
+    client.post(f"{url}/complete", json={"task_id": task_id, "result": "OK"}, headers=auth())
+    return url
+
+
+@pytest.mark.parametrize("cuerpo, zona", [
+    (None, "triana"), ({}, "triana"), ({"zone_id": None}, "triana"), ({"zone_id": "vegueta"}, "vegueta")])
+def test_zona_al_devolver(client, auth, ctx, cuerpo, zona):
+    """Sin `zone_id`, vuelve a la zona de la orden."""
+    url = _orden_completada(client, auth)
+    resp = client.post(f"{url}/return-to-service", json=cuerpo, headers=auth())
+    assert (resp.status_code, resp.json()["status"], resp.json()["zone_id"]) == (200, "RETURNED", zona)
+    assert client.get(url, headers=auth()).json() == resp.json()
+    [evento] = [e for e in ctx.events() if e.event_type == "VehicleReturnedToService"]
+    assert evento.data["zone_id"] == zona
+
+
+@pytest.mark.parametrize("cuerpo", [{"zone_id": ""}, {"zone_id": "v#1"}, {"zone_id": 1}, {"zona": "vegueta"}])
+def test_zona_invalida_al_devolver(client, auth, cuerpo):
+    url = _orden_completada(client, auth)
+    resp = client.post(f"{url}/return-to-service", json=cuerpo, headers=auth())
+    assert (resp.status_code, resp.json()["code"]) == (422, "invalid_request")
+    assert client.get(url, headers=auth()).json()["status"] == "COMPLETED"
+
+
 def test_vehiculo_que_no_se_puede_retirar(client, auth, ctx):
     url = "/maintenance/orders/" + client.post("/maintenance/orders", json=ORDEN, headers=auth()).json()["order_id"]
     for estado, esperado in [(VehicleStatus.IN_USE, (409, "vehicle_not_withdrawable")),

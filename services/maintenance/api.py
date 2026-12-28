@@ -59,6 +59,12 @@ class TaskStart(BaseModel):
     description: Descripcion | None = None
 
 
+class ServiceReturn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    zone_id: Identificador | None = Field(default=None, description="Dónde se deja, si no es la zona de la orden.")
+
+
 class Verification(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -233,8 +239,9 @@ def create_app(service: MaintenanceService, tokens: TokenVerifier) -> FastAPI:
                           service.complete(actor, order_id, body.task_id, body.result, body.notes))
 
     @app.post("/maintenance/orders/{order_id}/return-to-service", responses=acciones)
-    def return_to_service(order_id: str, actor: ActorActual) -> OrderResponse:
+    def return_to_service(order_id: str, actor: ActorActual, body: ServiceReturn | None = None) -> OrderResponse:
         """Devuelve el vehículo al servicio y cierra la orden. La orden debe estar en COMPLETED."""
-        return transicion("vehículo devuelto al servicio", service.return_to_service(actor, order_id))
+        return transicion("vehículo devuelto al servicio",
+                          service.return_to_service(actor, order_id, body.zone_id if body else None))
 
     return app
