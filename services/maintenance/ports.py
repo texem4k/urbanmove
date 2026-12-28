@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from services.maintenance.domain.model import Order, OrderPage, OrderStatus, VehicleStatus
+from services.maintenance.domain.model import Order, OrderPage, OrderStatus, VehicleState
 from urbanmove_shared.envelope import Envelope
 from urbanmove_shared.ports import Actor
 
@@ -35,9 +35,9 @@ class MaintenanceRepository(Protocol):
         ...
 
 
-class VehicleStatusReader(Protocol):
+class VehicleStateReader(Protocol):
     """El estado de los vehículos, del que es dueña Disponibilidad."""
 
-    def status_of(self, actor: Actor, vehicle_id: str) -> VehicleStatus | None:
+    def state_of(self, actor: Actor, vehicle_id: str) -> VehicleState | None:
         """None si el vehículo no existe. Lanza AvailabilityUnavailable si no se puede saber."""
         ...

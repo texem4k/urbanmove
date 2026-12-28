@@ -1,4 +1,5 @@
 """La API completa, también en los dos backends."""
+import json
 import socket
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -6,12 +7,17 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from services.maintenance.domain.model import VehicleStatus
+from services.maintenance.domain.model import VehicleState
 from services.maintenance.main import build_app
 from urbanmove_shared.adapters.factory import reset_memory_bus
 from urbanmove_shared.config import ConfigError
 
-ORDEN = {"vehicle_id": "v1", "vehicle_type": "scooter", "zone_id": "triana", "reason": "LOW_BATTERY"}
+# Ids de ejemplo de Disponibilidad (services/availability/dev.py)
+VEHICULO = "30000000-0000-4000-8000-000000000001"
+TRIANA = "10000000-0000-4000-8000-000000000001"
+VEGUETA = "10000000-0000-4000-8000-000000000002"
+OTRA_TAREA = "40000000-0000-4000-8000-000000000001"
+ORDEN = {"vehicle_id": VEHICULO, "vehicle_type": "scooter", "zone_id": TRIANA, "reason": "LOW_BATTERY"}
 
 
 def test_flujo_de_crear_y_consultar(client, auth):
@@ -21,7 +27,7 @@ def test_flujo_de_crear_y_consultar(client, auth):
     assert order["status"] == "CREATED" and order["description"] is None and order["created_by"] == "leo"
     url = f"/maintenance/orders/{order['order_id']}"
     assert client.get(url, headers=auth()).json() == order
-    assert client.get("/maintenance/orders?status=CREATED&vehicle_id=v1", headers=auth()).json() == {
+    assert client.get(f"/maintenance/orders?status=CREATED&vehicle_id={VEHICULO}", headers=auth()).json() == {
         "orders": [order], "next_cursor": None}
 
     assert order["task"] is None
@@ -49,7 +55,7 @@ def test_flujo_de_crear_y_consultar(client, auth):
 def test_accion_fuera_de_su_estado(client, auth):
     url = "/maintenance/orders/" + client.post("/maintenance/orders", json=ORDEN, headers=auth()).json()["order_id"]
     for accion, cuerpo in [("start-task", None), ("switch-to-repair", None),
-                           ("complete", {"task_id": "t", "result": "OK"}), ("return-to-service", None)]:
+                           ("complete", {"task_id": OTRA_TAREA, "result": "OK"}), ("return-to-service", None)]:
         resp = client.post(f"{url}/{accion}", json=cuerpo, headers=auth())
         assert (resp.status_code, resp.json()["code"]) == (409, "invalid_order_status")
     assert resp.json()["detail"] == "la orden está en CREATED y esta acción necesita COMPLETED"
@@ -64,9 +70,10 @@ def test_tarea_invalida(client, auth, accion, cuerpo):
     assert (resp.status_code, resp.json()["code"]) == (422, "invalid_request")
 
 
-@pytest.mark.parametrize("cuerpo", [None, {"result": "OK"}, {"task_id": "t"}, {"task_id": "t", "result": "REGULAR"},
-                                    {"task_id": "t", "result": "OK", "otro": 1},
-                                    {"task_id": "t", "result": "OK", "notes": ""}])
+@pytest.mark.parametrize("cuerpo", [None, {"result": "OK"}, {"task_id": "t", "result": "OK"}, {"task_id": OTRA_TAREA},
+                                    {"task_id": OTRA_TAREA, "result": "REGULAR"},
+                                    {"task_id": OTRA_TAREA, "result": "OK", "otro": 1},
+                                    {"task_id": OTRA_TAREA, "result": "OK", "notes": ""}])
 def test_verificacion_invalida(client, auth, cuerpo):
     url = "/maintenance/orders/" + client.post("/maintenance/orders", json=ORDEN, headers=auth()).json()["order_id"]
     client.post(f"{url}/withdraw", headers=auth())
@@ -102,7 +109,7 @@ def _orden_completada(client, auth):
 
 
 @pytest.mark.parametrize("cuerpo, zona", [
-    (None, "triana"), ({}, "triana"), ({"zone_id": None}, "triana"), ({"zone_id": "vegueta"}, "vegueta")])
+    (None, TRIANA), ({}, TRIANA), ({"zone_id": None}, TRIANA), ({"zone_id": VEGUETA}, VEGUETA)])
 def test_zona_al_devolver(client, auth, ctx, cuerpo, zona):
     """Sin `zone_id`, vuelve a la zona de la orden."""
     url = _orden_completada(client, auth)
@@ -113,7 +120,7 @@ def test_zona_al_devolver(client, auth, ctx, cuerpo, zona):
     assert evento.data["zone_id"] == zona
 
 
-@pytest.mark.parametrize("cuerpo", [{"zone_id": ""}, {"zone_id": "v#1"}, {"zone_id": 1}, {"zona": "vegueta"}])
+@pytest.mark.parametrize("cuerpo", [{"zone_id": ""}, {"zone_id": "vegueta"}, {"zone_id": 1}, {"zona": VEGUETA}])
 def test_zona_invalida_al_devolver(client, auth, cuerpo):
     url = _orden_completada(client, auth)
     resp = client.post(f"{url}/return-to-service", json=cuerpo, headers=auth())
@@ -123,9 +130,9 @@ def test_zona_invalida_al_devolver(client, auth, cuerpo):
 
 def test_vehiculo_que_no_se_puede_retirar(client, auth, ctx):
     url = "/maintenance/orders/" + client.post("/maintenance/orders", json=ORDEN, headers=auth()).json()["order_id"]
-    for estado, esperado in [(VehicleStatus.IN_USE, (409, "vehicle_not_withdrawable")),
+    for estado, esperado in [(VehicleState.IN_USE, (409, "vehicle_not_withdrawable")),
                              (None, (404, "vehicle_not_found"))]:
-        ctx.vehicles.states["v1"] = estado
+        ctx.vehicles.states[VEHICULO] = estado
         resp = client.post(f"{url}/withdraw", headers=auth())
         assert (resp.status_code, resp.json()["code"]) == esperado
 
@@ -146,18 +153,31 @@ def test_orden_duplicada_devuelve_la_existente(client, auth):
     assert (resp.json()["code"], resp.json()["order_id"]) == ("order_already_open", order_id)
 
 
+def test_el_mismo_vehiculo_escrito_de_otra_forma(client, auth):
+    """Un UUID sin guiones o en mayúsculas es el mismo vehículo."""
+    vehiculo = "3f0c2a1e-5b6d-4c7e-8f90-aabbccddeeff"
+    creada = client.post("/maintenance/orders", json=ORDEN | {"vehicle_id": vehiculo}, headers=auth())
+    for variante in (vehiculo.upper(), vehiculo.replace("-", "")):
+        resp = client.post("/maintenance/orders", json=ORDEN | {"vehicle_id": variante}, headers=auth())
+        assert (resp.status_code, resp.json()["code"]) == (409, "order_already_open")
+        listado = client.get(f"/maintenance/orders?vehicle_id={variante}", headers=auth()).json()
+        assert listado["orders"] == [creada.json()]
+
+
 def test_el_cursor_funciona_en_la_url(client, auth, ctx):
-    for i in range(3):
+    vehiculos = [str(uuid.uuid4()) for _ in range(3)]
+    for vehiculo in vehiculos:
         ctx.clock.advance(timedelta(seconds=1))
-        client.post("/maintenance/orders", json=ORDEN | {"vehicle_id": f"v{i}"}, headers=auth())
+        client.post("/maintenance/orders", json=ORDEN | {"vehicle_id": vehiculo}, headers=auth())
     primera = client.get("/maintenance/orders?limit=2", headers=auth()).json()
     segunda = client.get(f"/maintenance/orders?limit=2&cursor={primera['next_cursor']}", headers=auth()).json()
-    assert [o["vehicle_id"] for o in primera["orders"] + segunda["orders"]] == ["v2", "v1", "v0"]
+    assert [o["vehicle_id"] for o in primera["orders"] + segunda["orders"]] == vehiculos[::-1]
     assert segunda["next_cursor"] is None
 
 
 @pytest.mark.parametrize("cambios", [
-    {"vehicle_type": "coche"}, {"reason": "porque sí"}, {"reason": "ABNORMAL_USE"}, {"vehicle_id": ""}, {"vehicle_id": "v#1"}, {"vehicle_id": ".."}, {"zone_id": None},
+    {"vehicle_type": "coche"}, {"reason": "porque sí"}, {"reason": "ABNORMAL_USE"}, {"vehicle_id": ""}, {"vehicle_id": "v1"},
+    {"vehicle_id": "v#1"}, {"vehicle_id": ".."}, {"zone_id": "triana"}, {"zone_id": None},
     {"description": "x" * 501}, {"status": "RETURNED"}])
 def test_orden_invalida(client, auth, cambios):
     resp = client.post("/maintenance/orders", json=ORDEN | cambios, headers=auth())
@@ -171,14 +191,14 @@ def test_consultas_invalidas(client, auth):
 
 def test_texto_que_no_se_puede_codificar(client, auth):
     resp = client.post("/maintenance/orders", headers=auth() | {"Content-Type": "application/json"},
-                       content=b'{"vehicle_id":"v1","vehicle_type":"bike","zone_id":"z","reason":"BREAKDOWN",'
-                               b'"description":"\\ud800"}')
+                       content=json.dumps(ORDEN | {"description": "\ud800"}))
     assert resp.status_code == 422
+    assert [error["loc"] for error in resp.json()["detail"]] == [["body", "description"]]
 
 
 def test_orden_inexistente(client, auth):
     for resp in (client.get("/maintenance/orders/nada", headers=auth()),
-                 client.post("/maintenance/orders/nada/complete", json={"task_id": "t", "result": "OK"},
+                 client.post("/maintenance/orders/nada/complete", json={"task_id": OTRA_TAREA, "result": "OK"},
                              headers=auth()),
                  *[client.post(f"/maintenance/orders/nada/{accion}", headers=auth())
                    for accion in ("withdraw", "start-task", "switch-to-repair", "return-to-service")]):

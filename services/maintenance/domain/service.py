@@ -8,8 +8,8 @@ from typing import Any
 from services.maintenance.domain.errors import (Forbidden, InvalidTransition, OrderNotFound, RepairNotAllowed,
                                                 TaskChanged, VehicleNotFound, VehicleNotWithdrawable)
 from services.maintenance.domain.model import (TASK_FOR, WITHDRAWABLE, Order, OrderPage, OrderReason, OrderStatus,
-                                               Task, TaskKind, TaskResult, TaskStatus, VehicleType)
-from services.maintenance.ports import MaintenanceRepository, VehicleStatusReader
+                                               Task, MaintenanceTask, TaskResult, TaskStatus, VehicleType)
+from services.maintenance.ports import MaintenanceRepository, VehicleStateReader
 from urbanmove_shared.envelope import new_event
 from urbanmove_shared.ports import Actor, Clock
 
@@ -18,7 +18,7 @@ ROLES = frozenset({"maintenance", "admin"})
 
 
 class MaintenanceService:
-    def __init__(self, repository: MaintenanceRepository, vehicles: VehicleStatusReader, clock: Clock) -> None:
+    def __init__(self, repository: MaintenanceRepository, vehicles: VehicleStateReader, clock: Clock) -> None:
         self._repository = repository
         self._vehicles = vehicles
         self._clock = clock
@@ -50,7 +50,7 @@ class MaintenanceService:
         evento a Disponibilidad, que entonces lo rechaza (plan §4), y aquí la orden queda en WITHDRAWN.
         """
         order = self._preparar(actor, order_id, OrderStatus.CREATED)
-        estado = self._vehicles.status_of(actor, order.vehicle_id)
+        estado = self._vehicles.state_of(actor, order.vehicle_id)
         if estado is None:
             raise VehicleNotFound("el vehículo no existe")
         if estado not in WITHDRAWABLE:
@@ -70,11 +70,11 @@ class MaintenanceService:
         Sustituye a la anterior. Sin `description`, hereda las notas de la verificación, que cuentan qué falló.
         """
         order = self._preparar(actor, order_id, OrderStatus.IN_PROGRESS)
-        if order.task.kind is TaskKind.REPAIR:
+        if order.task.kind is MaintenanceTask.REPAIR:
             raise RepairNotAllowed("la tarea ya es una reparación")
         if order.task.result is not TaskResult.FAILED:
             raise RepairNotAllowed("antes hay que verificar el vehículo y que falle")
-        return self._empezar(actor, order, TaskKind.REPAIR, description or order.task.notes)
+        return self._empezar(actor, order, MaintenanceTask.REPAIR, description or order.task.notes)
 
     def complete(self, actor: Actor, order_id: str, task_id: str, result: TaskResult,
                  notes: str | None = None) -> Order:
@@ -94,7 +94,7 @@ class MaintenanceService:
             return nueva
         task = replace(task, status=TaskStatus.COMPLETED, completed_at=ahora)
         nueva = replace(order, status=OrderStatus.COMPLETED, updated_at=ahora, completed_by=actor.user_ref, task=task)
-        # Con el motivo: si la tarea pasó a reparación, `task_kind` ya no dice que tocaba revisión.
+        # Con el motivo: si la tarea pasó a reparación, `task_type` ya no dice que tocaba revisión.
         return self._guardar(actor, order, nueva, "MaintenanceCompleted", reason=order.reason.value,
                              **_datos_tarea(task))
 
@@ -108,7 +108,7 @@ class MaintenanceService:
                         returned_by=actor.user_ref, zone_id=zone_id or order.zone_id)
         return self._guardar(actor, order, nueva, "VehicleReturnedToService")
 
-    def _empezar(self, actor: Actor, order: Order, kind: TaskKind, description: str | None) -> Order:
+    def _empezar(self, actor: Actor, order: Order, kind: MaintenanceTask, description: str | None) -> Order:
         ahora = self._clock.now()
         task = Task(task_id=str(uuid.uuid4()), kind=kind, status=TaskStatus.IN_PROGRESS, started_by=actor.user_ref,
                     started_at=ahora, description=description)
@@ -140,7 +140,7 @@ class MaintenanceService:
 
 
 def _datos_tarea(task: Task) -> dict[str, str]:
-    return {"task_id": task.task_id, "task_kind": task.kind.value}
+    return {"task_id": task.task_id, "task_type": task.kind.value}
 
 
 def _exigir_rol(actor: Actor) -> None:

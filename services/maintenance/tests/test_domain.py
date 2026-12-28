@@ -9,8 +9,8 @@ from services.maintenance.adapters.aws import dynamodb_repository
 from services.maintenance.domain.errors import (ConcurrentUpdate, Forbidden, InvalidTransition, OrderAlreadyOpen,
                                                 OrderNotFound, RepairNotAllowed, TaskChanged, VehicleNotFound,
                                                 VehicleNotWithdrawable)
-from services.maintenance.domain.model import (OrderReason, OrderStatus, TaskKind, TaskResult, TaskStatus,
-                                               VehicleStatus, VehicleType)
+from services.maintenance.domain.model import (OrderReason, OrderStatus, MaintenanceTask, TaskResult, TaskStatus,
+                                               VehicleState, VehicleType)
 from urbanmove_shared.envelope import new_event
 from urbanmove_shared.ports import Actor
 
@@ -112,7 +112,7 @@ def test_ciclo_completo_con_sus_eventos(ctx):
     en_curso = ctx.service.start_task(LEO, order.order_id, "rueda pinchada")
     task = en_curso.task
     assert (en_curso.status, task.kind, task.status, task.started_by, task.started_at, task.completed_at,
-            task.result, task.verified_by) == (OrderStatus.IN_PROGRESS, TaskKind.REPAIR, TaskStatus.IN_PROGRESS,
+            task.result, task.verified_by) == (OrderStatus.IN_PROGRESS, MaintenanceTask.REPAIR, TaskStatus.IN_PROGRESS,
                                                "leo", en_curso.updated_at, None, None, None)
     ctx.clock.advance(timedelta(minutes=30))
     completada = ctx.service.complete(LEO, order.order_id, task.task_id, TaskResult.OK, "rueda nueva")
@@ -130,7 +130,7 @@ def test_ciclo_completo_con_sus_eventos(ctx):
                                                "VehicleReturnedToService"]
     comunes = {"order_id": order.order_id, "vehicle_id": "v1", "vehicle_type": "scooter", "zone_id": "triana",
                "user_ref": "leo"}
-    tarea = {"task_id": task.task_id, "task_kind": "REPAIR"}  # sin la descripción ni las notas, que son texto libre
+    tarea = {"task_id": task.task_id, "task_type": "REPAIR"}  # sin la descripción ni las notas, que son texto libre
     assert [e.data for e in eventos[1:]] == [comunes, comunes | tarea,
                                              comunes | tarea | {"reason": "BREAKDOWN"}, comunes]
     assert all(e.timestamp.startswith("2026-01-01") for e in eventos)
@@ -152,18 +152,18 @@ def test_se_sabe_quien_hace_cada_paso(ctx):
     assert [e.data["user_ref"] for e in ctx.events()] == ["leo", "ana", "bea", "carlos", "dani"]
 
 
-@pytest.mark.parametrize("estado", list(VehicleStatus))
+@pytest.mark.parametrize("estado", list(VehicleState))
 def test_solo_se_retira_un_vehiculo_libre(ctx, estado):
     order = abrir(ctx)
     ctx.vehicles.states["v1"] = estado
-    if estado in (VehicleStatus.AVAILABLE, VehicleStatus.LOW_BATTERY):
+    if estado in (VehicleState.AVAILABLE, VehicleState.LOW_BATTERY):
         assert ctx.service.withdraw(LEO, order.order_id).status is OrderStatus.WITHDRAWN
         return
     with pytest.raises(VehicleNotWithdrawable):
         ctx.service.withdraw(LEO, order.order_id)
     assert ctx.service.get_order(LEO, order.order_id) == order
     assert len(ctx.events()) == 1
-    ctx.vehicles.states["v1"] = VehicleStatus.AVAILABLE  # cuando queda libre, la misma orden sirve
+    ctx.vehicles.states["v1"] = VehicleState.AVAILABLE  # cuando queda libre, la misma orden sirve
     assert ctx.service.withdraw(LEO, order.order_id).status is OrderStatus.WITHDRAWN
 
 
@@ -176,12 +176,12 @@ def test_no_se_retira_un_vehiculo_que_no_existe(ctx):
 
 
 @pytest.mark.parametrize("reason, kind", [
-    (OrderReason.LOW_BATTERY, TaskKind.RECHARGE), (OrderReason.BREAKDOWN, TaskKind.REPAIR),
-    (OrderReason.REVIEW_DUE, TaskKind.REVIEW)])
+    (OrderReason.LOW_BATTERY, MaintenanceTask.RECHARGE), (OrderReason.BREAKDOWN, MaintenanceTask.REPAIR),
+    (OrderReason.REVIEW_DUE, MaintenanceTask.REVIEW)])
 def test_el_motivo_decide_la_tarea(ctx, reason, kind):
     order = avanzar(ctx, abrir(ctx, reason=reason), OrderStatus.COMPLETED)
     assert order.task.kind is kind
-    assert [e.data["task_kind"] for e in ctx.events() if "task_kind" in e.data] == [kind.value] * 2
+    assert [e.data["task_type"] for e in ctx.events() if "task_type" in e.data] == [kind.value] * 2
 
 
 def test_si_la_verificacion_falla_la_tarea_sigue_en_curso(ctx):
@@ -213,16 +213,16 @@ def test_si_aparece_una_averia_la_tarea_pasa_a_reparacion(ctx, reason):
     task = reparacion.task
     assert (reparacion.status, reparacion.reason, task.kind, task.status, task.started_by, task.started_at,
             task.description, task.result, task.verified_by, task.notes) == (
-        OrderStatus.IN_PROGRESS, reason, TaskKind.REPAIR, TaskStatus.IN_PROGRESS, "ana", ctx.clock.now(),
+        OrderStatus.IN_PROGRESS, reason, MaintenanceTask.REPAIR, TaskStatus.IN_PROGRESS, "ana", ctx.clock.now(),
         "freno roto", None, None, None)
     assert task.task_id != order.task.task_id
     assert ctx.service.get_order(LEO, order.order_id) == reparacion
     evento = ctx.events()[-1]
-    assert (evento.event_type, evento.data["task_id"], evento.data["task_kind"]) == (
+    assert (evento.event_type, evento.data["task_id"], evento.data["task_type"]) == (
         "MaintenanceTaskStarted", task.task_id, "REPAIR")
     ctx.clock.advance(timedelta(seconds=1))
     verificar(ctx, order.order_id)
-    assert (ctx.events()[-1].data["task_kind"], ctx.events()[-1].data["reason"]) == ("REPAIR", reason.value)
+    assert (ctx.events()[-1].data["task_type"], ctx.events()[-1].data["reason"]) == ("REPAIR", reason.value)
     assert avanzar(ctx, order, OrderStatus.RETURNED).status is OrderStatus.RETURNED
 
 

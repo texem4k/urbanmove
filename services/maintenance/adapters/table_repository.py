@@ -15,7 +15,7 @@ from dataclasses import asdict
 from datetime import datetime
 
 from services.maintenance.domain.errors import ConcurrentUpdate, OrderAlreadyOpen
-from services.maintenance.domain.model import (Order, OrderPage, OrderReason, OrderStatus, Task, TaskKind,
+from services.maintenance.domain.model import (Order, OrderPage, OrderReason, OrderStatus, Task, MaintenanceTask,
                                                TaskResult, TaskStatus, VehicleType, cursor_of)
 from urbanmove_shared.envelope import Envelope
 from urbanmove_shared.outbox import transact_with_event
@@ -104,7 +104,7 @@ def _to_task(texto: str) -> Task:
     datos = json.loads(texto)
     completed_at, result = datos["completed_at"], datos["result"]
     return Task(**datos | {
-        "kind": TaskKind(datos["kind"]), "status": TaskStatus(datos["status"]),
+        "kind": MaintenanceTask(datos["kind"]), "status": TaskStatus(datos["status"]),
         "started_at": datetime.fromisoformat(datos["started_at"]),
         "completed_at": datetime.fromisoformat(completed_at) if completed_at else None,
         "result": TaskResult(result) if result else None})

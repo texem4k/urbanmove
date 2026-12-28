@@ -5,6 +5,7 @@ from datetime import datetime
 from http import HTTPStatus
 from typing import Annotated
 
+from uuid import UUID
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -15,7 +16,7 @@ from starlette.exceptions import HTTPException
 from services.maintenance.domain.errors import (AvailabilityUnavailable, ConcurrentUpdate, Forbidden, InvalidTransition,
                                                 MaintenanceError, OrderAlreadyOpen, OrderNotFound, RepairNotAllowed,
                                                 TaskChanged, VehicleNotFound, VehicleNotWithdrawable)
-from services.maintenance.domain.model import (CURSOR_PATTERN, OrderReason, OrderStatus, TaskKind, TaskResult,
+from services.maintenance.domain.model import (CURSOR_PATTERN, OrderReason, OrderStatus, MaintenanceTask, TaskResult,
                                                TaskStatus, VehicleType)
 from services.maintenance.domain.service import MaintenanceService
 from urbanmove_shared.logging import get_correlation_id, get_logger
@@ -39,16 +40,16 @@ def _codificable(texto: str) -> str:
 
 # Sin `#`, que es el separador de las claves de DynamoDB. No empieza por punto: `..` cambiaría la ruta
 # al consultar el vehículo en Disponibilidad.
-Identificador = Annotated[str, Field(pattern=r"^[A-Za-z0-9_:-][A-Za-z0-9._:-]{0,63}$")]
+#Identificador = Annotated[str, Field(pattern=r"^[A-Za-z0-9_:-][A-Za-z0-9._:-]{0,63}$")]
 Descripcion = Annotated[str, Field(min_length=1, max_length=500), AfterValidator(_codificable)]
 
 
 class OrderCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    vehicle_id: Identificador
+    vehicle_id: UUID
     vehicle_type: VehicleType
-    zone_id: Identificador
+    zone_id: UUID
     reason: OrderReason
     description: Descripcion | None = None
 
@@ -62,13 +63,13 @@ class TaskStart(BaseModel):
 class ServiceReturn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    zone_id: Identificador | None = Field(default=None, description="Dónde se deja, si no es la zona de la orden.")
+    zone_id: UUID | None = Field(default=None, description="Dónde se deja, si no es la zona de la orden.")
 
 
 class Verification(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    task_id: Identificador = Field(description="La tarea que se ha verificado: el `task.task_id` de la orden.")
+    task_id: UUID = Field(description="La tarea que se ha verificado: el `task.task_id` de la orden.")
     result: TaskResult = Field(description="OK si se ha comprobado que el vehículo se puede volver a usar.")
     notes: Descripcion | None = None
 
@@ -77,7 +78,7 @@ class TaskResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     task_id: str
-    kind: TaskKind
+    kind: MaintenanceTask
     status: TaskStatus
     description: str | None
     started_by: str
@@ -184,7 +185,7 @@ def create_app(service: MaintenanceService, tokens: TokenVerifier) -> FastAPI:
     @app.post("/maintenance/orders", status_code=201, responses=_errores(401, 403, 409))
     def create_order(body: OrderCreate, actor: ActorActual) -> OrderResponse:
         """Abre una orden. Solo puede haber una abierta por vehículo."""
-        order = service.create_order(actor, body.vehicle_id, body.vehicle_type, body.zone_id, body.reason,
+        order = service.create_order(actor, str(body.vehicle_id), body.vehicle_type, str(body.zone_id), body.reason,
                                      body.description)
         logger.info("orden creada", extra={"order_id": order.order_id, "vehicle_id": order.vehicle_id})
         return OrderResponse.model_validate(order)
@@ -193,13 +194,14 @@ def create_app(service: MaintenanceService, tokens: TokenVerifier) -> FastAPI:
     def list_orders(
         actor: ActorActual,
         status: OrderStatus | None = None,
-        vehicle_id: Identificador | None = None,
+        vehicle_id: UUID | None = None,
         limit: Annotated[int, Query(ge=1, le=100)] = 50,
         cursor: Annotated[str | None, Query(pattern=CURSOR_PATTERN,
                                             description="El `next_cursor` de la página anterior.")] = None,
     ) -> OrderPageResponse:
         """De la más reciente a la más antigua. `next_cursor` es null en la última página."""
-        return OrderPageResponse.model_validate(service.list_orders(actor, status, vehicle_id, limit, cursor))
+        vehiculo = str(vehicle_id) if vehicle_id else None
+        return OrderPageResponse.model_validate(service.list_orders(actor, status, vehiculo, limit, cursor))
 
     @app.get("/maintenance/orders/{order_id}", responses=_errores(401, 403, 404))
     def get_order(order_id: str, actor: ActorActual) -> OrderResponse:
@@ -236,12 +238,12 @@ def create_app(service: MaintenanceService, tokens: TokenVerifier) -> FastAPI:
         """Anota la verificación del vehículo. Con OK, la orden pasa a COMPLETED y el vehículo queda listo para el
         servicio; con FAILED, sigue en IN_PROGRESS y se puede volver a verificar. La orden debe estar en IN_PROGRESS."""
         return transicion("vehículo verificado",
-                          service.complete(actor, order_id, body.task_id, body.result, body.notes))
+                          service.complete(actor, order_id, str(body.task_id), body.result, body.notes))
 
     @app.post("/maintenance/orders/{order_id}/return-to-service", responses=acciones)
     def return_to_service(order_id: str, actor: ActorActual, body: ServiceReturn | None = None) -> OrderResponse:
         """Devuelve el vehículo al servicio y cierra la orden. La orden debe estar en COMPLETED."""
         return transicion("vehículo devuelto al servicio",
-                          service.return_to_service(actor, order_id, body.zone_id if body else None))
+                          service.return_to_service(actor, order_id, str(body.zone_id) if body and body.zone_id else None))
 
     return app

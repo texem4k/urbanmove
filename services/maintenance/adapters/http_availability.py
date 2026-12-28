@@ -1,19 +1,19 @@
-"""VehicleStatusReader sobre la API de Disponibilidad.
+"""VehicleStateReader sobre la API de Disponibilidad.
 
-OJO: es una llamada síncrona entre servicios, excepción al plan §2, que solo admite Viajes -> Reservas.
+Es una de las dos llamadas síncronas entre servicios que admite el plan §2.
 Motivo: el plan §4 encarga a Mantenimiento validar la retirada, y Disponibilidad es la dueña del estado.
 Una copia local alimentada por eventos añadiría más retraso al que ya pueda llevar Disponibilidad.
 Si Disponibilidad está caída no se puede retirar un vehículo, pero todo lo demás funciona.
 
-Contrato supuesto, por confirmar cuando exista Disponibilidad: `GET /availability/vehicles/{id}`, con el
-token de quien hace la petición, responde 200 y `{"status": "<uno de los 9 estados>"}`, o 404 si no existe.
+Contrato: `GET /availability/vehicles/{id}`, con el token de quien hace la petición, responde 200 y
+`{"state": "<uno de los 9 estados>"}`, o 404 si no existe.
 """
 from __future__ import annotations
 
 import httpx
 
 from services.maintenance.domain.errors import AvailabilityUnavailable
-from services.maintenance.domain.model import VehicleStatus
+from services.maintenance.domain.model import VehicleState
 from urbanmove_shared.logging import get_correlation_id, get_logger
 from urbanmove_shared.middleware import CORRELATION_HEADER
 from urbanmove_shared.ports import Actor
@@ -31,11 +31,11 @@ def availability_client(url: str) -> httpx.Client:
                         limits=httpx.Limits(max_connections=MAX_LLAMADAS))
 
 
-class HttpVehicleStatus:
+class HttpVehicleState:
     def __init__(self, client: httpx.Client) -> None:
         self._client = client
 
-    def status_of(self, actor: Actor, vehicle_id: str) -> VehicleStatus | None:
+    def state_of(self, actor: Actor, vehicle_id: str) -> VehicleState | None:
         cabeceras = {"Authorization": f"Bearer {actor.access_token}"}
         if correlation_id := get_correlation_id():
             cabeceras[CORRELATION_HEADER] = correlation_id
@@ -48,7 +48,7 @@ class HttpVehicleStatus:
             return None
         try:
             if respuesta.status_code == 200:
-                return VehicleStatus(respuesta.json()["status"])
+                return VehicleState(respuesta.json()["state"])
         except (ValueError, KeyError, TypeError):  # no es JSON, o no con la forma del contrato
             pass
         logger.error("respuesta inesperada de Disponibilidad", extra={"status": respuesta.status_code})

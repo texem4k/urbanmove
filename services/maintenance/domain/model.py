@@ -11,7 +11,7 @@ class VehicleType(str, Enum):
     SCOOTER = "scooter"
 
 
-class VehicleStatus(str, Enum):
+class VehicleState(str, Enum):
     """Los 9 estados del vehículo (plan §4). Su dueño es Disponibilidad."""
     AVAILABLE = "AVAILABLE"
     RESERVED = "RESERVED"
@@ -24,7 +24,7 @@ class VehicleStatus(str, Enum):
     RETIRED = "RETIRED"
 
 
-WITHDRAWABLE = frozenset({VehicleStatus.AVAILABLE, VehicleStatus.LOW_BATTERY})
+WITHDRAWABLE = frozenset({VehicleState.AVAILABLE, VehicleState.LOW_BATTERY})
 
 
 class OrderReason(str, Enum):
@@ -49,7 +49,7 @@ class OrderStatus(str, Enum):
     RETURNED = "RETURNED"        # el vehículo vuelve a estar disponible; la orden se cierra
 
 
-class TaskKind(str, Enum):
+class MaintenanceTask(str, Enum):
     RECHARGE = "RECHARGE"
     REPAIR = "REPAIR"
     REVIEW = "REVIEW"
@@ -57,9 +57,9 @@ class TaskKind(str, Enum):
 
 # La tarea que le toca a cada orden, según su motivo.
 TASK_FOR = {
-    OrderReason.LOW_BATTERY: TaskKind.RECHARGE,
-    OrderReason.BREAKDOWN: TaskKind.REPAIR,
-    OrderReason.REVIEW_DUE: TaskKind.REVIEW,
+    OrderReason.LOW_BATTERY: MaintenanceTask.RECHARGE,
+    OrderReason.BREAKDOWN: MaintenanceTask.REPAIR,
+    OrderReason.REVIEW_DUE: MaintenanceTask.REVIEW,
 }
 
 
@@ -78,7 +78,7 @@ class TaskResult(str, Enum):
 class Task:
     """Lo que se le hace al vehículo. Una por orden."""
     task_id: str
-    kind: TaskKind
+    kind: MaintenanceTask
     status: TaskStatus
     started_by: str
     started_at: datetime

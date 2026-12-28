@@ -15,7 +15,7 @@ from fastapi import FastAPI
 
 from services.maintenance.api import create_app
 from services.maintenance.domain.service import MaintenanceService
-from services.maintenance.ports import MaintenanceRepository, VehicleStatusReader
+from services.maintenance.ports import MaintenanceRepository, VehicleStateReader
 from urbanmove_shared.adapters.factory import build_clock, build_dynamodb_client, build_transactional_table
 from urbanmove_shared.adapters.jwt_verifier import JwtTokenVerifier
 from urbanmove_shared.config import Settings, env_int, env_str
@@ -32,14 +32,14 @@ def build_repository(settings: Settings) -> MaintenanceRepository:
     return DynamoMaintenanceRepository(build_dynamodb_client(settings), table_name)
 
 
-def build_vehicles(settings: Settings, env: Mapping[str, str]) -> VehicleStatusReader:
+def build_vehicles(settings: Settings, env: Mapping[str, str]) -> VehicleStateReader:
     if settings.backend == "memory" and not env.get("AVAILABILITY_URL"):
-        from services.maintenance.adapters.memory.memory_vehicles import InMemoryVehicleStatus
+        from services.maintenance.adapters.memory.memory_vehicles import InMemoryVehicleState
         get_logger(__name__).warning("sin AVAILABILITY_URL: no se comprueba el estado de los vehículos")
-        return InMemoryVehicleStatus()
-    from services.maintenance.adapters.http_availability import HttpVehicleStatus, availability_client
+        return InMemoryVehicleState()
+    from services.maintenance.adapters.http_availability import HttpVehicleState, availability_client
     # OJO: en el despliegue, la infraestructura debe definir AVAILABILITY_URL o Mantenimiento no arranca.
-    return HttpVehicleStatus(availability_client(env_str(env, "AVAILABILITY_URL")))
+    return HttpVehicleState(availability_client(env_str(env, "AVAILABILITY_URL")))
 
 
 def build_app(env: Mapping[str, str] | None = None) -> FastAPI:
