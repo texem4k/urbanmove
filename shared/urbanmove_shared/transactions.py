@@ -6,7 +6,7 @@ Cada servicio decide qué operaciones arma en su repositorio; el ejecutor
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Protocol, Union
+from typing import Any, Protocol, Union, runtime_checkable
 
 
 class TransactionCanceled(Exception):
@@ -50,8 +50,17 @@ class ConditionCheck:
 Operation = Union[Put, Update, Delete, ConditionCheck]
 
 
+@runtime_checkable
 class TransactionalTable(Protocol):
-    def transact_write(self, ops: list[Operation]) -> None: ...
+    def transact_write(self, ops: list[Operation]) -> None:
+        """Aplica todas las operaciones o ninguna. `TransactionCanceled` si falla una condición."""
+        ...
+
+    def get(self, pk: str, sk: str) -> dict[str, Any] | None:
+        """El ítem, o None si no existe. Lectura consistente (en DynamoDB, `ConsistentRead`):
+        siempre ve la última escritura. Devuelve los mismos valores simples que se escriben
+        (str/int, nunca `Decimal`). Modificar el dict devuelto no cambia la tabla."""
+        ...
 
 
 def key_of(op: Operation) -> tuple[str, str]:
