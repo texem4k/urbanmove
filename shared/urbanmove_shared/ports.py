@@ -7,7 +7,7 @@ Solo biblioteca estándar. Todo es síncrono, como boto3 y las Lambdas.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import BinaryIO, Protocol, runtime_checkable
 
@@ -82,6 +82,28 @@ class SecretStore(Protocol):
 class Clock(Protocol):
     def now(self) -> datetime:
         """Hora actual en UTC (con zona horaria). En tests se sustituye por una hora fija."""
+        ...
+
+
+@dataclass(frozen=True)
+class Actor:
+    """Quién hace una petición, según su token. Qué puede hacer cada rol lo decide cada servicio."""
+    user_ref: str
+    role: str
+    auth_time: datetime  # cuándo se introdujo la contraseña; renovar el token no lo cambia
+    # Para llamar a otro servicio en nombre de esta persona. Fuera del `repr`: no debe acabar en los logs.
+    access_token: str | None = field(default=None, repr=False, compare=False)
+
+
+class InvalidToken(Exception):
+    """El token falta o no es válido. En una API corresponde a un 401."""
+    code = "invalid_token"
+
+
+@runtime_checkable
+class TokenVerifier(Protocol):
+    def verify_access(self, token: str) -> Actor:
+        """Lanza InvalidToken si el token no es un access token válido."""
         ...
 
 

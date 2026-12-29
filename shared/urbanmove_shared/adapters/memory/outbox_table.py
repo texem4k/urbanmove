@@ -25,7 +25,7 @@ def _numero_valido(n: int) -> bool:
 class InMemoryTransactionalTable:
     """Tabla transaccional para tests y desarrollo sin AWS.
 
-    `transact_write` y `get` se pueden llamar desde varios hilos (FastAPI atiende los endpoints
+    `transact_write`, `get` y `scan` se pueden llamar desde varios hilos (FastAPI atiende los endpoints
     síncronos en varios). `items` y `stream` se leen sin candado: son solo para inspeccionar en tests.
 
     `publisher`: si se da, publica cada evento del outbox al confirmar su transacción, como
@@ -133,3 +133,9 @@ class InMemoryTransactionalTable:
         with self._lock:
             item = self.items.get((pk, sk))
             return None if item is None else dict(item)
+
+    def scan(self) -> list[dict[str, Any]]:
+        """Copia de todos los ítems, en orden de creación. Solo existe en memoria: cada repositorio
+        filtra aquí lo que en DynamoDB consulta con `Query` sobre un índice."""
+        with self._lock:
+            return [dict(item) for item in self.items.values()]

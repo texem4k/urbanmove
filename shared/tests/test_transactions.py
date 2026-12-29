@@ -9,7 +9,8 @@ from urbanmove_shared.adapters.aws.dynamodb_table import DynamoTransactionalTabl
 from urbanmove_shared.adapters.memory.outbox_table import InMemoryTransactionalTable
 from urbanmove_shared.envelope import new_event
 from urbanmove_shared.outbox import transact_with_event
-from urbanmove_shared.transactions import ConditionCheck, Delete, Put, TransactionCanceled, Update
+from urbanmove_shared.transactions import (ConditionCheck, Delete, Put, TransactionalTable, TransactionCanceled,
+                                           Update)
 
 AHORA = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
@@ -95,3 +96,45 @@ def test_validaciones(vista):
         vista.tabla.transact_write([])
     with pytest.raises(ValueError):  # dos operaciones sobre el mismo ítem
         vista.tabla.transact_write([Put({"PK": "A", "SK": "B"}), Delete("A", "B")])
+
+
+def test_cumple_el_protocolo(vista):
+    assert isinstance(vista.tabla, TransactionalTable)
+
+
+def test_get_devuelve_none_si_no_existe(vista):
+    assert vista.tabla.get("A", "B") is None
+
+
+def test_get_devuelve_texto_y_enteros_como_se_escribieron(vista):
+    item = {"PK": "A", "SK": "B", "texto": "hola", "n": 7, "negativo": -3, "grande": 10 ** 30}
+    vista.tabla.transact_write([Put(item)])
+    leido = vista.tabla.get("A", "B")
+    assert leido == item
+    assert all(type(leido[k]) is int for k in ("n", "negativo", "grande"))  # nunca Decimal
+
+
+def test_get_devuelve_una_copia_y_ve_la_ultima_escritura(vista):
+    vista.tabla.transact_write([Put({"PK": "A", "SK": "B", "status": "HELD"})])
+    leido = vista.tabla.get("A", "B")
+    leido["status"] = "otro"
+    assert vista.tabla.get("A", "B")["status"] == "HELD"
+    vista.tabla.transact_write([Update("A", "B", {"status": "RELEASED"}, expect={"status": "HELD"})])
+    assert vista.tabla.get("A", "B")["status"] == "RELEASED"
+
+
+@pytest.mark.parametrize("valor", [{"N": "1.5"}, {"BOOL": True}, {"L": []}, {"NULL": True}])
+def test_get_rechaza_tipos_que_no_escribe_la_tabla(monkeypatch, valor):
+    """Solo en DynamoDB: la tabla en memoria ya no deja escribirlos."""
+    for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(k, "test")
+    with mock_aws():
+        c = boto3.client("dynamodb", region_name="us-east-1")
+        c.create_table(TableName="t", BillingMode="PAY_PER_REQUEST",
+                       AttributeDefinitions=[{"AttributeName": "PK", "AttributeType": "S"},
+                                             {"AttributeName": "SK", "AttributeType": "S"}],
+                       KeySchema=[{"AttributeName": "PK", "KeyType": "HASH"},
+                                  {"AttributeName": "SK", "KeyType": "RANGE"}])
+        c.put_item(TableName="t", Item={"PK": {"S": "A"}, "SK": {"S": "B"}, "raro": valor})
+        with pytest.raises(ValueError, match="raro"):
+            DynamoTransactionalTable(c, "t").get("A", "B")

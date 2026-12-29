@@ -53,6 +53,11 @@ def _boto_client(settings: Settings, servicio: str):
     return session.client(servicio, config=config)
 
 
+def build_dynamodb_client(settings: Settings):
+    """Para los repositorios de los servicios. Solo con backend aws: en memoria cada uno tiene el suyo."""
+    return _boto_client(settings, "dynamodb")
+
+
 def build_consumer(settings: Settings, queue: str) -> EventConsumer:
     if settings.backend == "memory":
         return _memory_bus()

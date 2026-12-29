@@ -301,3 +301,12 @@ def test_factory_el_outbox_llega_al_consumidor():
 def test_factory_exige_nombre():
     with pytest.raises(ConfigError):
         factory.build_transactional_table(MEMORIA, "")
+
+
+def test_scan_devuelve_copias_de_todos_los_items():
+    tabla = InMemoryTransactionalTable()
+    tabla.transact_write([Put({"PK": "A", "SK": "1", "n": 1}), Put({"PK": "B", "SK": "1", "n": 2})])
+    items = tabla.scan()
+    assert items == [{"PK": "A", "SK": "1", "n": 1}, {"PK": "B", "SK": "1", "n": 2}]
+    items[0]["n"] = 99
+    assert tabla.get("A", "1")["n"] == 1
