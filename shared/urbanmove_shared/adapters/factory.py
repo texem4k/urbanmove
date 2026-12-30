@@ -59,15 +59,15 @@ def build_dynamodb_client(settings: Settings):
 
 
 def build_consumer(settings: Settings, queue: str) -> EventConsumer:
+    """`queue`: el nombre sin prefijo (p. ej. "identity"); la cola es `<RESOURCE_PREFIX><queue>`."""
+    if not queue:
+        raise ConfigError("Falta el nombre de la cola")
     if settings.backend == "memory":
         return _memory_bus()
-
-    #Se requiere los adapters SQS finales de AWS
-
-    #from .aws.sqs_consumer import SqsConsumer
-    #sqs = _boto_client(settings, "sqs")
-    #url = sqs.get_queue_url(QueueName=f"{settings.resource_prefix}{queue}")["QueueUrl"]
-    #return SqsConsumer(sqs, url)
+    from .aws.sqs_consumer import SqsConsumer
+    sqs = _boto_client(settings, "sqs")
+    url = sqs.get_queue_url(QueueName=f"{settings.resource_prefix}{queue}")["QueueUrl"]
+    return SqsConsumer(sqs, url)
 
 
 def build_publisher(settings: Settings) -> EventPublisher:

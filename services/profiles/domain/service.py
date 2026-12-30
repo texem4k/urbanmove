@@ -12,6 +12,7 @@ from services.profiles.domain.errors import (Forbidden, InvalidProfile, ProfileD
 from services.profiles.domain.model import PersonalData, Profile
 from services.profiles.ports import LoginEmail, ProfileRepository
 from urbanmove_shared.envelope import new_event
+from urbanmove_shared.logging import get_logger
 from urbanmove_shared.ports import Actor, Clock
 
 SOURCE = "profiles"
@@ -20,6 +21,7 @@ NAME_MAX, EMAIL_MAX = 100, 254
 LOGIN_RECIENTE = timedelta(minutes=5)
 _PATRON_EMAIL = re.compile(r"[^@\s]+@[^@\s.]+(\.[^@\s.]+)+")
 _PATRON_TELEFONO = re.compile(r"\+?[0-9]{6,15}")
+logger = get_logger(__name__)
 
 
 class ProfileService:
@@ -29,7 +31,7 @@ class ProfileService:
         self._clock = clock
 
     def get(self, actor: Actor, user_ref: str) -> Profile:
-        _exigir(actor.user_ref == user_ref or actor.role == ADMIN)
+        _exigir_propio_o_admin(actor, user_ref, "read")
         profile = self._profiles.find(user_ref)
         if profile is None:
             raise ProfileNotFound("el perfil no existe")
@@ -70,7 +72,7 @@ class ProfileService:
         Exige haber introducido la contraseña hace poco: con un token robado no debe bastar para
         dejar a alguien sin cuenta.
         """
-        _exigir(actor.user_ref == user_ref or actor.role == ADMIN)
+        _exigir_propio_o_admin(actor, user_ref, "deactivate")
         ahora = self._clock.now()
         if ahora - actor.auth_time > LOGIN_RECIENTE:
             raise RecentLoginRequired("vuelve a iniciar sesión para darte de baja")
@@ -91,6 +93,18 @@ class ProfileService:
 def _exigir(permitido: bool) -> None:
     if not permitido:
         raise Forbidden("no tienes permiso sobre este perfil")
+
+
+def _exigir_propio_o_admin(actor: Actor, user_ref: str, accion: str) -> None:
+    """Un admin puede sobre perfiles ajenos, pero queda escrito en el log de auditoría.
+
+    Se anota al conceder el permiso, antes de saber si el perfil existe: también cuenta el intento.
+    Solo seudónimos, nunca datos personales.
+    """
+    _exigir(actor.user_ref == user_ref or actor.role == ADMIN)
+    if actor.user_ref != user_ref:
+        logger.info("audit", extra={"audit": True, "admin_ref": actor.user_ref, "user_ref": user_ref,
+                                    "action": accion})
 
 
 def _exigir_activo(profile: Profile) -> None:

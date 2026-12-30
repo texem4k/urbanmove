@@ -12,7 +12,7 @@ from services.identity.adapters.jwt_tokens import JwtTokenService
 from services.identity.domain import service
 from services.identity.domain.errors import (AccountNotFound, ConcurrentUpdate, EmailAlreadyRegistered,
                                              InvalidCredentials, InvalidEmail, InvalidPassword, InvalidToken,
-                                             TooManyEmailChanges, WrongPassword)
+                                             TooManyAttempts, TooManyEmailChanges, WrongPassword)
 from services.identity.domain.model import Role
 from services.identity.domain.passwords import hash_password, verify_password
 from urbanmove_shared.pseudonym import pseudonymize, user_ref
@@ -308,3 +308,80 @@ def test_una_cuenta_de_baja_no_entra_aunque_el_repositorio_la_devuelva(ctx, monk
     monkeypatch.setattr(ctx.accounts, "find_by_email_hash", lambda _: de_baja)
     with pytest.raises(InvalidCredentials):
         ctx.service.login(EMAIL, PASSWORD)
+
+
+def test_el_sexto_intento_fallido_bloquea_sin_calcular_el_hash(ctx, monkeypatch):
+    ctx.service.register(EMAIL, PASSWORD)
+    for _ in range(service.MAX_INTENTOS):
+        with pytest.raises(InvalidCredentials):
+            ctx.service.login(EMAIL, "otra-clave-mala")
+    calculos = []
+    original = service.verify_password
+    monkeypatch.setattr(service, "verify_password", lambda *a: calculos.append(1) or original(*a))
+    with pytest.raises(TooManyAttempts) as bloqueo:
+        ctx.service.login(EMAIL, PASSWORD)  # ni con la buena
+    assert bloqueo.value.retry_after == 15 * 60 and calculos == []
+    ctx.clock.advance(timedelta(minutes=14))
+    with pytest.raises(TooManyAttempts) as bloqueo:
+        ctx.service.login(EMAIL, PASSWORD)
+    assert bloqueo.value.retry_after == 60
+    ctx.clock.advance(timedelta(minutes=1))
+    ctx.service.login(EMAIL, PASSWORD)
+
+
+def test_un_login_correcto_pone_a_cero_los_intentos(ctx):
+    account = ctx.service.register(EMAIL, PASSWORD)
+    for _ in range(service.MAX_INTENTOS - 1):
+        with pytest.raises(InvalidCredentials):
+            ctx.service.login(EMAIL, "otra-clave-mala")
+    ctx.service.login(EMAIL, PASSWORD)
+    assert ctx.accounts.find_login_attempts(account.user_ref).failures == 0  # a cero, no borrado
+    for _ in range(service.MAX_INTENTOS):
+        with pytest.raises(InvalidCredentials):
+            ctx.service.login(EMAIL, "otra-clave-mala")
+
+
+def test_los_fallos_viejos_no_cuentan(ctx):
+    ctx.service.register(EMAIL, PASSWORD)
+    for _ in range(service.MAX_INTENTOS):
+        with pytest.raises(InvalidCredentials):
+            ctx.service.login(EMAIL, "otra-clave-mala")
+    ctx.clock.advance(service.VENTANA_INTENTOS)
+    ctx.service.login(EMAIL, PASSWORD)
+
+
+def test_muchos_intentos_a_la_vez_no_saltan_el_limite(ctx, monkeypatch):
+    ctx.service.register(EMAIL, PASSWORD)
+    calculos, original = [], service.verify_password
+    monkeypatch.setattr(service, "verify_password", lambda *a: calculos.append(1) or original(*a))
+
+    def intento(_):
+        try:
+            ctx.service.login(EMAIL, "otra-clave-mala")
+        except (InvalidCredentials, TooManyAttempts) as error:
+            return type(error)
+
+    with ThreadPoolExecutor(20) as hilos:
+        resultados = list(hilos.map(intento, range(40)))
+    assert len(calculos) <= service.MAX_INTENTOS
+    assert resultados.count(InvalidCredentials) == len(calculos)
+
+
+def test_un_correo_que_no_existe_no_deja_rastro(ctx):
+    for _ in range(service.MAX_INTENTOS + 2):
+        with pytest.raises(InvalidCredentials):
+            ctx.service.login("nadie@example.com", PASSWORD)
+    assert not [k for k in ctx.table.items if k[0].startswith("ATTEMPTS#")]
+
+
+def test_cerrar_las_sesiones_invalida_los_refresh_tokens(ctx):
+    ctx.service.register(EMAIL, PASSWORD)
+    vieja, otra = ctx.service.login(EMAIL, PASSWORD), ctx.service.login(EMAIL, PASSWORD)
+    ctx.service.revoke_sessions(vieja.access_token)
+    for tokens in (vieja, otra):
+        with pytest.raises(InvalidToken):
+            ctx.service.refresh(tokens.refresh_token)
+    nueva = ctx.service.login(EMAIL, PASSWORD)
+    ctx.service.refresh(nueva.refresh_token)
+    with pytest.raises(InvalidToken):
+        ctx.service.revoke_sessions(nueva.refresh_token)  # hace falta un access token

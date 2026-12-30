@@ -51,3 +51,16 @@ app.add_middleware(CorrelationId)              # el último añadido es el más 
 - Qué puede hacer cada rol lo decide cada servicio, no `shared`.
 - `CorrelationId` llama a `set_correlation_id` al empezar cada petición. Desde ahí, los logs y `new_event` usan ese id sin pasárselo.
 - Ejemplo completo: `services/maintenance/api.py`.
+
+### Consumir eventos en un servicio
+Cada servicio escribe solo `handle(envelope)`, que traduce el evento a su dominio. El bucle común está en `shared/urbanmove_shared/consumer_loop.py`:
+```python
+consumer = build_consumer(settings, "identity")    # cola <RESOURCE_PREFIX>identity; en memoria, el bus de la factory
+worker = ConsumerWorker(consumer, lambda e: handle(e, service))
+worker.start()   # al arrancar la app (lifespan de FastAPI)
+worker.stop()    # al pararla
+```
+- Un evento que falla no se confirma: SQS lo reintenta y, si sigue fallando, acaba en la DLQ. Los demás del lote siguen.
+- La entrega es at-least-once: `handle` debe dar el mismo resultado si un evento llega dos veces, o usar `process_once`.
+- `stop` no espera a que acabe una lectura larga de SQS (hasta 20 s): lo leído y no confirmado vuelve a la cola.
+- Ejemplo completo: `services/identity/main.py`.

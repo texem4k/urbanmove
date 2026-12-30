@@ -3,8 +3,9 @@
 En local, desde la raíz del repo:
     BACKEND=memory .venv/bin/python -m services.identity.main
 
-OJO: todavía no se leen eventos (ver consumer.py). Hasta entonces, una baja o un cambio de correo en
-Perfiles no cambia el login.
+OJO: con BACKEND=memory los eventos no pasan de un servicio a otro. Cada proceso tiene su bus, y
+dentro de uno solo el bus es una única cola, no una suscripción por servicio. El recorrido completo
+lo prueba services/profiles/tests/test_with_identity.py, que entrega los eventos a mano.
 """
 from __future__ import annotations
 
@@ -17,12 +18,17 @@ import uvicorn
 from fastapi import FastAPI
 
 from services.identity.adapters.jwt_tokens import JwtTokenService
-from services.identity.adapters.memory_repository import InMemoryAccountRepository
+from services.identity.adapters.table_repository import TableAccountRepository
 from services.identity.api import create_app
+from services.identity.consumer import handler
 from services.identity.domain.service import IdentityService
-from urbanmove_shared.adapters.factory import build_clock, build_publisher
-from urbanmove_shared.config import Settings, env_int, env_str
-from urbanmove_shared.logging import configure_logging
+from urbanmove_shared.adapters.factory import build_clock, build_consumer, build_transactional_table
+from urbanmove_shared.config import Settings, env_int, env_secret, env_str
+from urbanmove_shared.consumer_loop import ConsumerWorker
+from urbanmove_shared.logging import configure_logging, get_logger
+
+SERVICE = "identity"  # también la cola (<RESOURCE_PREFIX>identity) y la tabla (<RESOURCE_PREFIX>identity)
+logger = get_logger(__name__)
 
 
 def build_app(env: Mapping[str, str] | None = None) -> FastAPI:
@@ -30,21 +36,35 @@ def build_app(env: Mapping[str, str] | None = None) -> FastAPI:
     # Obligatoria aquí, aunque Settings tenga valor por defecto: si se olvidara en un despliegue,
     # el servicio parecería sano guardando las cuentas en memoria.
     env_str(env, "BACKEND")
-    settings = Settings.from_env({"SERVICE_NAME": "identity", **env})
+    settings = Settings.from_env({"SERVICE_NAME": SERVICE, **env})
     configure_logging(settings)
-    if settings.backend != "memory":
-        raise NotImplementedError("Identidad aún no tiene adaptadores de AWS (DynamoDB y SSM)")
+    # Toda la configuración se valida antes de crear ningún adaptador: así falla al momento.
+    jwt_key, pseudonym_key = (_secreto(env, nombre, settings) for nombre in ("JWT_SIGNING_KEY", "PSEUDONYM_KEY"))
     clock = build_clock(settings)
     tokens = JwtTokenService(
-        # Sin JWT_SIGNING_KEY se genera una: basta para Identidad sola, pero los demás servicios
-        # solo aceptarán sus tokens si todos arrancan con la misma.
-        key=env_str(env, "JWT_SIGNING_KEY", secrets.token_hex(32)),
+        key=jwt_key,
         clock=clock,
         access_ttl=timedelta(seconds=env_int(env, "ACCESS_TOKEN_TTL_SECONDS", 15 * 60)),
         refresh_ttl=timedelta(seconds=env_int(env, "REFRESH_TOKEN_TTL_SECONDS", 7 * 24 * 3600)),
     )
-    accounts = InMemoryAccountRepository(build_publisher(settings))
-    return create_app(IdentityService(accounts, tokens, clock, pseudonym_key=secrets.token_hex(32)), tokens)
+    accounts = TableAccountRepository(build_transactional_table(settings, f"{settings.resource_prefix}{SERVICE}"))
+    service = IdentityService(accounts, tokens, clock, pseudonym_key=pseudonym_key)
+    worker = ConsumerWorker(build_consumer(settings, SERVICE), handler(service), nombre=f"{SERVICE}-events")
+    return create_app(service, tokens, worker)
+
+
+def _secreto(env: Mapping[str, str], nombre: str, settings: Settings) -> str:
+    """Con AWS es obligatorio. En memoria, si falta, se genera uno: los datos también se pierden al parar.
+
+    OJO: PSEUDONYM_KEY no puede cambiar nunca cuando ya hay cuentas guardadas. Con otra clave
+    nadie podría entrar y los seudónimos dejarían de corresponder a sus usuarios.
+    """
+    valor = env_secret(env, nombre, settings.backend)
+    if valor is None:
+        # Con JWT_SIGNING_KEY aleatoria, los demás servicios no aceptarán los tokens de esta Identidad.
+        logger.warning("secreto generado al azar para este arranque", extra={"variable": nombre})
+        valor = secrets.token_hex(32)
+    return valor
 
 
 def main() -> None:

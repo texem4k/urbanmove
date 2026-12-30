@@ -11,6 +11,7 @@ Documentación interactiva en `/docs` con el servicio arrancado.
 | `POST /auth/register` | Crear una cuenta con rol `user` | — |
 | `POST /auth/login` | Obtener un token de acceso y otro de refresco | — |
 | `POST /auth/refresh` | Renovar el token de acceso | Token de refresco en el cuerpo |
+| `POST /auth/sessions/revoke` | Cerrar todas las sesiones: ningún token de refresco anterior sirve ya | Token de acceso |
 | `PUT /auth/email-changes/{change_id}` | Reservar un correo nuevo. Solo lo puede llamar Perfiles | Token de acceso del usuario y token de servicio en `X-Service-Token` |
 | `GET /health` | Comprobar que el servicio responde | — |
 
@@ -30,6 +31,7 @@ Todos tienen la forma `{"detail": ..., "code": ...}`. Los clientes deben decidir
 | 409 | `concurrent_update` | Repetir la petición: no se ha aplicado nada |
 | 413 | `body_too_large` | La petición supera 16 KB |
 | 422 | `invalid_email`, `invalid_password`, `invalid_request` | Corregir los datos |
+| 429 | `too_many_attempts` | Demasiados intentos de login. Esperar los segundos de `Retry-After` |
 | 429 | `too_many_email_changes` | Hay 10 cambios de correo sin confirmar |
 | 500 | `internal_error` | Fallo del servicio: buscar el `X-Correlation-ID` en los logs |
 
@@ -44,11 +46,19 @@ JWT firmados con HS256. Cada servicio los valida por su cuenta con la misma `JWT
 | `role` | `user`, `maintenance` o `admin` (solo en el token de acceso) |
 | `type` | `access` o `refresh`. **Hay que comprobarlo**, para no aceptar uno de refresco como si fuera de acceso |
 | `auth_time` | Cuándo se introdujo la contraseña. Renovar el token no lo cambia: sirve para exigir un login reciente en operaciones delicadas |
+| `sv` | Versión de las sesiones de la cuenta (solo en el token de refresco). Si ya no coincide, la sesión está cerrada |
 | `iat`, `exp`, `jti` | Emisión, caducidad e identificador |
 
 El token de servicio es otro JWT, firmado con la misma clave, con `iss` = `urbanmove-profiles`, `type` = `service` y 60 segundos de vida.
 
+## Login y sesiones
+
+- **Límite de intentos:** 5 intentos fallidos en 15 minutos bloquean la cuenta 15 minutos (429 `too_many_attempts`, con `Retry-After`). Cada intento se anota antes de calcular el hash, así que una cuenta bloqueada tampoco gasta CPU, y muchos intentos a la vez no saltan el límite. Un login correcto pone el contador a cero. Los correos que no existen no se cuentan: ya tardan lo mismo, y contarlos crearía un elemento por cada correo inventado.
+- **Cerrar sesiones:** `POST /auth/sessions/revoke` sube `session_version` y el refresco rechaza los tokens con otro `sv`. Los tokens de acceso ya emitidos siguen valiendo hasta que caducan (15 minutos como máximo), porque los demás servicios los validan sin preguntar aquí.
+
 ## Eventos
+
+Los lee un hilo en segundo plano (`ConsumerWorker` de `shared`) que arranca y para con la app, desde la cola `<RESOURCE_PREFIX>identity`. Todo es idempotente: SQS puede entregar un evento dos veces.
 
 | Evento | Sentido | `data` |
 | :--- | :--- | :--- |
@@ -80,16 +90,15 @@ Si dos cambios se cruzan, gana el que se guardó sobre la versión más reciente
 
 ## Persistencia
 
-Tabla `<RESOURCE_PREFIX>identity`, que Terraform pasa al servicio en `TABLE_NAME`. Clave `PK` + `SK` (texto), pago por petición, Streams con `NEW_IMAGE` y TTL sobre `ttl`, como todas las tablas (`docs/how_to_use.md`). Sin índices secundarios.
+Tabla `<RESOURCE_PREFIX>identity`: el nombre sale de `RESOURCE_PREFIX`, como en Mantenimiento. Clave `PK` + `SK` (texto), pago por petición, Streams con `NEW_IMAGE` y TTL sobre `ttl`, como todas las tablas (`docs/how_to_use.md`). Sin índices secundarios.
 
-Se escribe con la tabla transaccional de `shared` (`urbanmove_shared.transactions`): cada cambio, con su evento si lo tiene, es una sola transacción.
-
-**Propuesta pendiente de validar con B (tabla) y C (outbox).** Aún no hay adaptador de DynamoDB.
+Se escribe con la tabla transaccional de `shared` (`urbanmove_shared.transactions`): cada cambio, con su evento si lo tiene, es una sola transacción. La misma clase, `adapters/table_repository.py`, vale en memoria y en DynamoDB. Lo que B necesita para crear la tabla está en `docs/infra_owner_a.md`.
 
 | Elemento | `PK` | `SK` | Atributos |
 | :--- | :--- | :--- | :--- |
-| Cuenta | `ACCOUNT#<user_ref>` | `ACCOUNT` | `role`, `status` (`ACTIVE` o `DEACTIVATED`), `created_at`, `deactivated_at` (solo tras la baja), `user_id`, `email_hash`, `password_hash`, `email_changes` (JSON), `confirmed_profile_version`, `version` |
+| Cuenta | `ACCOUNT#<user_ref>` | `ACCOUNT` | `role`, `status` (`ACTIVE` o `DEACTIVATED`), `created_at`, `deactivated_at` (solo tras la baja), `user_id`, `email_hash`, `password_hash`, `email_changes` (JSON), `confirmed_profile_version`, `session_version`, `version` |
 | Correo ocupado | `EMAIL#<email_hash>` | `EMAIL` | `user_ref`, `status` (`ACTIVE` o `RELEASED`) |
+| Intentos de login | `ATTEMPTS#<user_ref>` | `LOGIN` | `failures`, `window_start`, `blocked_until` (`""` si no hay), `version` |
 | Evento | `OUTBOX#<event_id>` | `EVENT` | El formato de `shared/urbanmove_shared/outbox.py` |
 
 - **Unicidad del correo:** la garantiza `EMAIL#`, que existe por cada correo de login o reservado. Un índice secundario no la garantizaría.
@@ -102,7 +111,7 @@ Se escribe con la tabla transaccional de `shared` (`urbanmove_shared.transaction
 | Cualquier otro cambio | `Update` de la cuenta con la condición `version` = la leída; ocupar los correos nuevos y liberar los que ya no usa |
 | Ocupar un correo | `Put` si no existe, o `Update` que exige `RELEASED` si ya se usó antes |
 | Liberar un correo | `Update` a `RELEASED` que exige que siga siendo de esa cuenta |
-| Login | Leer `EMAIL#` y, si está `ACTIVE`, la cuenta. Lecturas consistentes |
+| Login | Leer `EMAIL#` y, si está `ACTIVE`, la cuenta. Lecturas consistentes. Después, anotar el intento con `Update` condicional sobre `version`, y ponerlo a cero si la contraseña es correcta |
 
 Si la transacción se cancela, se vuelve a leer el correo para dar la respuesta: si es de otra cuenta, `email_already_registered`; si no, `concurrent_update`. Las transacciones de DynamoDB no se mezclan entre sí, así que dos altas con el mismo correo nunca ganan las dos.
 
@@ -110,14 +119,14 @@ Si la transacción se cancela, se vuelve a leer el correo para dar la respuesta:
 
 | Variable | Obligatoria | Valor por defecto |
 | :--- | :--- | :--- |
-| `BACKEND` | Sí | — (`memory`; `aws` aún no está implementado) |
-| `JWT_SIGNING_KEY` | Para usarla con otros servicios | Una aleatoria en cada arranque. Mínimo 32 bytes |
+| `BACKEND` | Sí | — (`memory` o `aws`) |
+| `JWT_SIGNING_KEY` | Con `aws`. En local, para usarla con otros servicios | En memoria, una aleatoria en cada arranque. Mínimo 32 bytes |
+| `PSEUDONYM_KEY` | Con `aws` | En memoria, una aleatoria en cada arranque. Mínimo 32 bytes. **No se puede cambiar nunca** cuando ya hay cuentas: nadie podría volver a entrar |
 | `ACCESS_TOKEN_TTL_SECONDS` | No | 900 (15 minutos) |
 | `REFRESH_TOKEN_TTL_SECONDS` | No | 604800 (7 días) |
-| `TABLE_NAME` | Con `BACKEND=aws` | — |
-| `HOST`, `PORT` | No | `127.0.0.1`, `8000`. En un contenedor, `HOST=0.0.0.0` |
+| `HOST`, `PORT` | No | `127.0.0.1`, `8000`. La imagen ya trae `HOST=0.0.0.0` |
 
-Las comunes (`LOG_LEVEL`, `ENVIRONMENT`...) están en `shared/urbanmove_shared/config.py`.
+Las comunes (`RESOURCE_PREFIX`, `AWS_REGION`, `LOG_LEVEL`...) están en `shared/urbanmove_shared/config.py`. Con `aws`, los dos secretos se rechazan si son los valores públicos de `.env.example`. En AWS llegan como variables de entorno: GitHub Secrets → workflow de despliegue → Terraform → SSM → ECS (`docs/infra_owner_a.md`).
 
 ## Arrancar y probar
 
@@ -125,16 +134,24 @@ Desde la raíz del repo:
 
 ```
 python3 -m venv .venv
-.venv/bin/pip install -e "shared[test]" -r services/identity/requirements.txt httpx
+.venv/bin/pip install -e "shared[test]" -r services/identity/requirements.txt
 BACKEND=memory .venv/bin/python -m services.identity.main
 .venv/bin/python -m pytest services/identity
 ```
 
+Imagen (desde la raíz; `--format docker` para que conserve el `HEALTHCHECK`):
+
+```
+podman build --format docker -f services/identity/Dockerfile -t urbanmove-identity .
+podman run --rm -p 8000:8000 -e BACKEND=memory urbanmove-identity
+```
+
+Pruebas de carga con `tools/locust/locustfile.py`. El contrato de la API se exporta a `contracts/openapi/identity.json` con `tools/ci/export_openapi.py`; la CI comprueba que esté al día.
+
 ## Limitaciones conocidas
 
-- **Todavía no se leen eventos.** Falta el bucle que llame a `consumer.process_batch`, que se hará con el adaptador de SQS. Hasta entonces, una baja o un cambio de correo en Perfiles no cambia el login. Los tests sí prueban el recorrido completo.
-- Con `BACKEND=memory`, las cuentas se pierden al parar.
+- Con `BACKEND=memory`, las cuentas se pierden al parar, y los eventos no llegan de un servicio a otro: cada proceso tiene su propio bus. El recorrido completo lo prueba `services/profiles/tests/test_with_identity.py`.
 - Nadie comprueba que el correo sea del usuario.
-- No hay límite de intentos de contraseña. Necesita un contador compartido entre copias del servicio.
-- Un token de acceso ya emitido sigue valiendo hasta que caduca, aunque la cuenta se dé de baja. No hay forma de cerrar una sesión robada antes de que caduque su token de refresco.
+- Quien conozca un correo puede bloquear esa cuenta 15 minutos a propósito, fallando el login 5 veces.
+- Un token de acceso ya emitido sigue valiendo hasta que caduca (15 minutos), aunque la cuenta se dé de baja o se cierren las sesiones.
 - Una reserva de correo que nunca se confirma sigue ocupando ese correo hasta que se confirme otro cambio o se dé de baja la cuenta.

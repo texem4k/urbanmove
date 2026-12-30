@@ -44,6 +44,8 @@ Todos tienen la forma `{"detail": ..., "code": ...}`. Los clientes deben decidir
 | `UserProfileUpdated` | Emite | `user_ref`, `updated_fields` (nombres de los campos, nunca sus valores) y, si cambió el correo, `email_change_id` |
 | `UserDeactivated` | Emite | `user_ref` |
 
+Los lee un hilo en segundo plano (`ConsumerWorker` de `shared`) que arranca y para con la app, desde la cola `<RESOURCE_PREFIX>profiles`. Todo es idempotente: SQS puede entregar un evento dos veces.
+
 ## Relación con Identidad
 
 Al cambiar el correo, Perfiles llama antes a Identidad para reservarlo. Es una **excepción al plan (§2)**, que solo admite la llamada síncrona de Viajes a Reservas: el correo no puede viajar en eventos, que acaban en el lake, y el usuario debe saber al momento si está ocupado. El proceso completo está en [su README](../identity/README.md#cambio-de-correo).
@@ -54,13 +56,15 @@ Como mucho hay 10 llamadas a Identidad a la vez, para que, si se cuelga, el rest
 
 **No se borra ningún dato.** El perfil se marca como dado de baja (`active`, `deactivated_at`) y conserva los datos personales, pero la API deja de mostrarlos, también a `admin`. El plan (§8) pide anonimizarlo: es una diferencia decidida a propósito.
 
+## Auditoría
+
+Cuando un `admin` lee o da de baja el perfil de otra persona, queda una línea en el log con `"message": "audit"`, `admin_ref`, `user_ref` y `action` (`read` o `deactivate`). Se escribe al conceder el permiso, así que también cuenta el intento sobre un perfil que no existe. Solo lleva seudónimos, nunca datos personales. En CloudWatch se buscan con un filtro sobre `audit`.
+
 ## Persistencia
 
-Tabla `<RESOURCE_PREFIX>profiles`, que Terraform pasa al servicio en `TABLE_NAME`. Clave `PK` + `SK` (texto), pago por petición, Streams con `NEW_IMAGE` y TTL sobre `ttl`, como todas las tablas (`docs/how_to_use.md`). Sin índices secundarios.
+Tabla `<RESOURCE_PREFIX>profiles`: el nombre sale de `RESOURCE_PREFIX`, como en Mantenimiento. Clave `PK` + `SK` (texto), pago por petición, Streams con `NEW_IMAGE` y TTL sobre `ttl`, como todas las tablas (`docs/how_to_use.md`). Sin índices secundarios.
 
-Se escribe con la tabla transaccional de `shared` (`urbanmove_shared.transactions`): cada cambio, con su evento si lo tiene, es una sola transacción.
-
-**Propuesta pendiente de validar con B (tabla) y C (outbox).** Aún no hay adaptador de DynamoDB.
+Se escribe con la tabla transaccional de `shared` (`urbanmove_shared.transactions`): cada cambio, con su evento si lo tiene, es una sola transacción. La misma clase, `adapters/table_repository.py`, vale en memoria y en DynamoDB. Lo que B necesita para crear la tabla está en `docs/infra_owner_a.md`.
 
 | Elemento | `PK` | `SK` | Atributos |
 | :--- | :--- | :--- | :--- |
@@ -73,20 +77,19 @@ Los datos personales van en un único atributo JSON: así vaciar un campo es una
 | :--- | :--- |
 | Crear | `Put` si no existe |
 | Editar | `Update` con la condición `version` = la leída, y evento `UserProfileUpdated` |
-| Baja | `Update` con la condición `version` = la leída, y evento `UserDeactivated`. Si el perfil no existe, `Put` ya de baja, para que un `UserRegistered` tardío no lo cree. Si ya estaba de baja, nada |
+| Baja | `Update` con la condición `version` = la leída, y evento `UserDeactivated`. Si el perfil no existe, `Put` ya de baja, para que un `UserRegistered` tardío no lo cree. Si ya estaba de baja, nada. Si choca con una edición, se vuelve a leer y se repite (hasta 3 veces): la baja no depende de lo editado |
 | Leer | Lectura consistente |
 
 ## Configuración
 
 | Variable | Obligatoria | Valor por defecto |
 | :--- | :--- | :--- |
-| `BACKEND` | Sí | — (`memory`; `aws` aún no está implementado) |
+| `BACKEND` | Sí | — (`memory` o `aws`) |
 | `IDENTITY_URL` | Sí | — |
-| `JWT_SIGNING_KEY` | Sí | — La misma que Identidad |
-| `TABLE_NAME` | Con `BACKEND=aws` | — |
-| `HOST`, `PORT` | No | `127.0.0.1`, `8000`. En un contenedor, `HOST=0.0.0.0` |
+| `JWT_SIGNING_KEY` | Sí | — La misma que Identidad. Mínimo 32 bytes |
+| `HOST`, `PORT` | No | `127.0.0.1`, `8000`. La imagen ya trae `HOST=0.0.0.0` |
 
-Las comunes (`LOG_LEVEL`, `ENVIRONMENT`...) están en `shared/urbanmove_shared/config.py`.
+Las comunes (`RESOURCE_PREFIX`, `AWS_REGION`, `LOG_LEVEL`...) están en `shared/urbanmove_shared/config.py`. Con `aws`, `JWT_SIGNING_KEY` se rechaza si es el valor público de `.env.example`. En AWS llega como variable de entorno: GitHub Secrets → workflow de despliegue → Terraform → SSM → ECS (`docs/infra_owner_a.md`).
 
 ## Arrancar y probar
 
@@ -102,8 +105,15 @@ PORT=8001 IDENTITY_URL=http://localhost:8000 .venv/bin/python -m services.profil
 
 Los tests necesitan también las dependencias de Identidad, porque `test_with_identity.py` prueba los dos servicios juntos.
 
+Imagen (desde la raíz; `--format docker` para que conserve el `HEALTHCHECK`):
+
+```
+podman build --format docker -f services/profiles/Dockerfile -t urbanmove-profiles .
+podman run --rm -p 8001:8000 -e BACKEND=memory -e JWT_SIGNING_KEY=... -e IDENTITY_URL=... urbanmove-profiles
+```
+
+Pruebas de carga con `tools/locust/locustfile.py`. El contrato de la API se exporta a `contracts/openapi/profiles.json` con `tools/ci/export_openapi.py`; la CI comprueba que esté al día.
+
 ## Limitaciones conocidas
 
-- **Todavía no se leen eventos.** Falta el bucle que llame a `consumer.process_batch`, que se hará con el adaptador de SQS. Hasta entonces, el perfil no existe hasta el primer `PUT`, y una baja o un cambio de correo aquí no cambia el login.
-- Con `BACKEND=memory`, los perfiles se pierden al parar.
-- No queda registro de qué administrador lee o da de baja un perfil ajeno.
+- Con `BACKEND=memory`, los perfiles se pierden al parar, y los eventos no llegan de un servicio a otro: el perfil no existe hasta el primer `PUT`, y una baja o un cambio de correo aquí no cambia el login. El recorrido completo lo prueba `tests/test_with_identity.py`.

@@ -1,0 +1,115 @@
+# Infraestructura de Identidad y Perfiles (para B)
+
+Lo que necesitan `services/identity` y `services/profiles` para desplegarse en AWS. El código ya funciona con `BACKEND=aws`, probado contra `moto`. Falta el Terraform y el workflow de despliegue, que son de B. `<p>` es `RESOURCE_PREFIX` (p. ej. `um-texe-`).
+
+Si algo de aquí no encaja con cómo está montado el resto, se cambia: avisad a A.
+
+## Resumen
+
+| Recurso | Identidad | Perfiles |
+| :--- | :--- | :--- |
+| Tabla DynamoDB | `<p>identity` | `<p>profiles` |
+| Cola SQS (y su DLQ) | `<p>identity` (`<p>identity-dlq`) | `<p>profiles` (`<p>profiles-dlq`) |
+| Suscripción al tema `domain` | `UserProfileUpdated`, `UserDeactivated` | `UserRegistered` |
+| Secretos (SSM) | `JWT_SIGNING_KEY`, `PSEUDONYM_KEY` | `JWT_SIGNING_KEY` |
+| Imagen | `services/identity/Dockerfile` | `services/profiles/Dockerfile` |
+| Puerto, salud | 8000, `GET /health` | 8000, `GET /health` |
+
+Los nombres de tabla y cola los calcula el código a partir de `RESOURCE_PREFIX` (como Mantenimiento): no hay `TABLE_NAME` ni URL de cola que pasar.
+
+## Tablas
+
+Las dos son como el resto (`docs/how_to_use.md`):
+
+- `PK` (hash) y `SK` (range), de tipo `S`.
+- `billing_mode = "PAY_PER_REQUEST"`.
+- Streams con `NEW_IMAGE`, conectado a la Lambda `outbox-relay` con el filtro de `docs/how_to_use.md` (`eventName = INSERT`). Además conviene filtrar `PK` que empiece por `OUTBOX#`: estas tablas tienen muchas escrituras que no son eventos (cada login escribe su contador de intentos), y así la Lambda no se despierta para nada.
+- TTL sobre el atributo `ttl`. Solo lo llevan los elementos `OUTBOX#`: **nada más caduca ni se borra**.
+- Recomendado: `point_in_time_recovery` y `deletion_protection_enabled`. Son los únicos datos de usuarios de la plataforma, y la `PSEUDONYM_KEY` no permite reconstruirlos.
+- Sin índices secundarios.
+
+Filtro del event source mapping, en Terraform:
+
+```hcl
+filter_criteria {
+  filter {
+    pattern = jsonencode({
+      eventName = ["INSERT"]
+      dynamodb  = { NewImage = { PK = { S = [{ prefix = "OUTBOX#" }] } } }
+    })
+  }
+}
+```
+
+## Colas y suscripciones
+
+Una cola estándar por servicio, suscrita al tema SNS `domain` con una **política de filtro** sobre el atributo `event_type`, que el publicador de `shared` pone en cada mensaje:
+
+```hcl
+# Identidad
+filter_policy = jsonencode({ event_type = ["UserProfileUpdated", "UserDeactivated"] })
+# Perfiles
+filter_policy = jsonencode({ event_type = ["UserRegistered"] })
+```
+
+- **Entrega:** `raw_message_delivery` puede ser `true` o `false`: el consumidor de `shared` entiende los dos formatos.
+- **Política de la cola:** debe permitir `sqs:SendMessage` al tema `domain` (condición `aws:SourceArn`).
+- **Tiempos:**
+  - `receive_wait_time_seconds = 20`: el consumidor ya hace lecturas largas de 20 s.
+  - `visibility_timeout_seconds = 60`: cada evento se procesa en milisegundos, y 60 s dejan margen.
+- **DLQ** con `maxReceiveCount = 5` y retención de 14 días. Un evento que falla 5 veces es un error del código o un evento mal formado: se revisa a mano (`tools/dlq_reprocess/`).
+- **Sin deduplicación:** todo lo que hacen estos consumidores es idempotente, así que no necesitan `ProcessedEvents`.
+
+## Secretos
+
+El código solo lee variables de entorno. En AWS llegan así:
+
+1. **GitHub Secrets** del repositorio: `JWT_SIGNING_KEY` y `PSEUDONYM_KEY`.
+2. **Workflow de despliegue:** los pasa a Terraform como variables de entorno `TF_VAR_jwt_signing_key` y `TF_VAR_pseudonym_key`.
+3. **Terraform:** variables con `sensitive = true`, que guarda en `aws_ssm_parameter` de tipo `SecureString`.
+4. **ECS:** la definición de la tarea los inyecta con `secrets = [{ name = "JWT_SIGNING_KEY", valueFrom = <ARN del parámetro> }]`. El rol de ejecución necesita `ssm:GetParameters` sobre ellos.
+
+| Secreto | Lo usan | Formato | OJO |
+| :--- | :--- | :--- | :--- |
+| `JWT_SIGNING_KEY` | Identidad, Perfiles y todo servicio que valide tokens | Al menos 32 bytes | La misma en todos. Cambiarla cierra todas las sesiones, pero no pierde datos |
+| `PSEUDONYM_KEY` | Solo Identidad | Al menos 32 bytes | **No se puede cambiar nunca** cuando ya hay cuentas: con otra clave nadie podría entrar y los `user_ref` dejarían de corresponder a sus usuarios. Si se pierde, igual. Guardad una copia fuera de AWS |
+
+Para generarlos: `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+
+Con `BACKEND=aws`, el servicio no arranca si falta un secreto, si es corto o si es el valor público de `.env.example`.
+
+**Cuidado con el estado de Terraform:** guarda el valor de los parámetros SSM en claro. El backend del estado tiene que estar cifrado y con acceso restringido.
+
+## Variables de entorno de las tareas
+
+| Variable | Identidad | Perfiles |
+| :--- | :--- | :--- |
+| `BACKEND` | `aws` | `aws` |
+| `AWS_REGION`, `RESOURCE_PREFIX`, `ENVIRONMENT`, `LOG_LEVEL` | Las comunes | Las comunes |
+| `IDENTITY_URL` | — | URL interna de Identidad (p. ej. la del balanceador). Perfiles la llama para reservar correos |
+| `ACCESS_TOKEN_TTL_SECONDS`, `REFRESH_TOKEN_TTL_SECONDS` | Opcionales (900 y 604800) | — |
+
+`HOST` y `PORT` ya vienen en la imagen (`0.0.0.0`, `8000`).
+
+## Permisos del rol de la tarea
+
+En AWS Academy se usa `LabRole`, que ya los tiene. Fuera de Academy, el rol de la tarea necesita:
+
+- **DynamoDB, sobre su tabla:** `dynamodb:GetItem` y `dynamodb:TransactWriteItems`.
+- **SQS, sobre su cola:** `sqs:GetQueueUrl`, `sqs:ReceiveMessage` y `sqs:DeleteMessage`.
+- **Nada de SNS:** los eventos salen por el outbox y `outbox-relay`, no desde el servicio.
+
+## ECS y balanceador
+
+- **Imágenes:** se construyen desde la raíz del repo, en formato docker (`docker build -f services/<svc>/Dockerfile .`). Se suben a ECR. Corren sin root (uid 10001).
+- **Comprobación de salud:** ECS no lee el `HEALTHCHECK` del Dockerfile, así que hay que ponerlo en la definición de la tarea: `["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]`. El *target group* también usa `/health`.
+- **Tamaño:**
+  - **Identidad:** cada login calcula Argon2id (~100 ms de una CPU y 7 MiB). Con 40 a la vez, unos 300 MiB en total: **512 MB** de memoria bastan. La CPU es lo que limita: con 0,25 vCPU caben unos 2 logins por segundo. Si hace falta más, mejor más copias que tareas más grandes (Fargate exige al menos 1 GB con 0,5 vCPU). Escalar por CPU.
+  - **Perfiles:** basta con 0,25 vCPU y 512 MB.
+- **Parada:** el servicio termina en menos de 20 s. Basta con el `stopTimeout` por defecto (30 s).
+- **Balanceador:** `idle_timeout` de 60 s (el de AWS por defecto). El servicio mantiene las conexiones 75 s, más que el balanceador, a propósito.
+- **Copias:** se pueden lanzar varias de cada servicio. El estado está en DynamoDB, y la cola reparte los eventos entre ellas.
+
+## CI
+
+`.github/workflows/ci.yml` solo pasa los tests y comprueba los contratos de `contracts/openapi/`. No toca AWS ni secretos, y no hace falta configurar nada para que funcione. El workflow de despliegue puede ser otro archivo y reutilizar sus pasos de instalación.

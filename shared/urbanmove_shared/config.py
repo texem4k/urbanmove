@@ -53,6 +53,33 @@ def env_bool(env: Mapping[str, str], nombre: str, defecto: bool = False) -> bool
     raise ConfigError(f"{nombre} debe ser booleano (true/false)")
 
 
+# Valores públicos de `.env.example`: sirven en local, pero nunca en AWS.
+SECRETOS_DE_EJEMPLO = frozenset({
+    "clave-solo-para-desarrollo-local-no-usar-en-aws",
+    "seudonimos-solo-para-desarrollo-local-no-usar-en-aws",
+})
+LONGITUD_MINIMA_SECRETO = 32  # bytes
+
+
+def env_secret(env: Mapping[str, str], nombre: str, backend: str, obligatorio: bool = False) -> str | None:
+    """Lee un secreto (en AWS, ECS lo inyecta desde SSM como variable de entorno).
+
+    Con `backend` "aws" es obligatorio y no puede ser uno de `.env.example`. En memoria solo lo es
+    si `obligatorio`; si falta, devuelve None y quien llama decide (p. ej. generar uno aleatorio).
+    El valor nunca aparece en los errores.
+    """
+    valor = (env.get(nombre) or "").strip()
+    if not valor:
+        if backend == "aws" or obligatorio:
+            raise ConfigError(f"Falta la variable de entorno obligatoria {nombre}")
+        return None
+    if len(valor.encode()) < LONGITUD_MINIMA_SECRETO:
+        raise ConfigError(f"{nombre} debe tener al menos {LONGITUD_MINIMA_SECRETO} bytes")
+    if backend == "aws" and valor in SECRETOS_DE_EJEMPLO:
+        raise ConfigError(f"{nombre} es el valor público de .env.example: genera uno propio para AWS")
+    return valor
+
+
 # --- Configuración común a todos los servicios y Lambdas ---
 
 @dataclass(frozen=True)  # frozen: nadie la modifica por accidente después de crearla

@@ -1,4 +1,5 @@
 """Tests de los casos de uso, sin HTTP."""
+import logging
 from dataclasses import replace
 from datetime import timedelta
 
@@ -8,6 +9,7 @@ from services.profiles.domain.errors import (ConcurrentUpdate, EmailUnavailable,
                                              InvalidProfile, ProfileDeactivated, ProfileNotFound, RecentLoginRequired)
 from services.profiles.domain.model import PersonalData
 from urbanmove_shared.adapters.memory.clock import FixedClock
+from urbanmove_shared.logging import JsonFormatter
 from urbanmove_shared.ports import Actor
 
 AHORA = FixedClock().now()
@@ -170,3 +172,22 @@ def test_tildes_equivalentes_son_el_mismo_dato(ctx):
     ctx.service.update(ANA, "ana", PersonalData("José", "josé@example.com"))
     ctx.service.update(ANA, "ana", PersonalData("José", "JOSÉ@example.com"))
     assert len(ctx.bus.published) == 1
+
+
+def test_un_admin_sobre_un_perfil_ajeno_deja_auditoria(ctx, caplog):
+    ctx.service.update(ANA, "ana", DATOS)
+    caplog.set_level(logging.INFO, logger="services.profiles.domain.service")
+    ctx.service.get(ANA, "ana")  # el propio usuario no se audita
+    ctx.service.get(ADMIN, "ana")
+    with pytest.raises(ProfileNotFound):
+        ctx.service.get(ADMIN, "nadie")  # el intento también cuenta
+    ctx.service.deactivate(ADMIN, "ana")
+    with pytest.raises(Forbidden):
+        ctx.service.get(Actor("eva", "user", AHORA), "ana")  # sin permiso no hay auditoría, hay 403
+    auditoria = [r for r in caplog.records if getattr(r, "audit", False)]
+    assert [(r.admin_ref, r.user_ref, r.action) for r in auditoria] == [
+        ("jefa", "ana", "read"), ("jefa", "nadie", "read"), ("jefa", "ana", "deactivate")]
+    linea = JsonFormatter().format(auditoria[0])
+    assert '"admin_ref": "jefa"' in linea.replace('":"', '": "')
+    for dato in (DATOS.full_name, DATOS.email, DATOS.phone):
+        assert dato not in linea

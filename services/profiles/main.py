@@ -4,8 +4,8 @@ En local necesita BACKEND=memory, PORT=8001, IDENTITY_URL=http://localhost:8000 
 JWT_SIGNING_KEY con la que arranca Identidad. Desde la raíz del repo:
     .venv/bin/python -m services.profiles.main
 
-OJO: todavía no se leen eventos (ver consumer.py). Hasta entonces, el perfil no existe hasta el
-primer PUT, y una baja o un cambio de correo aquí no cambia el login.
+OJO: con BACKEND=memory los eventos no pasan de un servicio a otro (ver services/identity/main.py):
+el perfil no existe hasta el primer PUT. El recorrido completo lo prueba tests/test_with_identity.py.
 """
 from __future__ import annotations
 
@@ -16,14 +16,18 @@ import uvicorn
 from fastapi import FastAPI
 
 from services.profiles.adapters.http_identity import HttpLoginEmail, identity_client
-from services.profiles.adapters.memory_repository import InMemoryProfileRepository
 from services.profiles.adapters.service_token import ServiceTokenSigner
+from services.profiles.adapters.table_repository import TableProfileRepository
 from services.profiles.api import create_app
+from services.profiles.consumer import handler
 from services.profiles.domain.service import ProfileService
-from urbanmove_shared.adapters.factory import build_clock, build_publisher
+from urbanmove_shared.adapters.factory import build_clock, build_consumer, build_transactional_table
 from urbanmove_shared.adapters.jwt_verifier import JwtTokenVerifier
-from urbanmove_shared.config import Settings, env_int, env_str
+from urbanmove_shared.config import Settings, env_int, env_secret, env_str
+from urbanmove_shared.consumer_loop import ConsumerWorker
 from urbanmove_shared.logging import configure_logging
+
+SERVICE = "profiles"  # también la cola (<RESOURCE_PREFIX>profiles) y la tabla (<RESOURCE_PREFIX>profiles)
 
 
 def build_app(env: Mapping[str, str] | None = None) -> FastAPI:
@@ -31,16 +35,17 @@ def build_app(env: Mapping[str, str] | None = None) -> FastAPI:
     # Obligatoria aquí, aunque Settings tenga valor por defecto: si se olvidara en un despliegue,
     # el servicio parecería sano guardando los perfiles en memoria.
     env_str(env, "BACKEND")
-    settings = Settings.from_env({"SERVICE_NAME": "profiles", **env})
+    settings = Settings.from_env({"SERVICE_NAME": SERVICE, **env})
     configure_logging(settings)
-    if settings.backend != "memory":
-        raise NotImplementedError("Perfiles aún no tiene adaptadores de AWS (DynamoDB y SSM)")
     clock = build_clock(settings)
-    jwt_key = env_str(env, "JWT_SIGNING_KEY")
-    profiles = InMemoryProfileRepository(build_publisher(settings))
+    # Siempre obligatoria: es la misma con la que Identidad firma los tokens.
+    jwt_key = env_secret(env, "JWT_SIGNING_KEY", settings.backend, obligatorio=True)
+    profiles = TableProfileRepository(build_transactional_table(settings, f"{settings.resource_prefix}{SERVICE}"))
     # OJO: en el despliegue, la infraestructura debe definir IDENTITY_URL o Perfiles no arranca.
     login_email = HttpLoginEmail(identity_client(env_str(env, "IDENTITY_URL")), ServiceTokenSigner(jwt_key, clock))
-    return create_app(ProfileService(profiles, login_email, clock), JwtTokenVerifier(jwt_key, clock))
+    service = ProfileService(profiles, login_email, clock)
+    worker = ConsumerWorker(build_consumer(settings, SERVICE), handler(service), nombre=f"{SERVICE}-events")
+    return create_app(service, JwtTokenVerifier(jwt_key, clock), worker)
 
 
 def main() -> None:

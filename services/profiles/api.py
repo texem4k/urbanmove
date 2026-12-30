@@ -1,6 +1,8 @@
 """API HTTP de Perfiles: traduce HTTP <-> dominio."""
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 from http import HTTPStatus
 from typing import Annotated
@@ -18,6 +20,7 @@ from services.profiles.domain.errors import (ConcurrentUpdate, EmailUnavailable,
                                              RecentLoginRequired, TooManyEmailChanges, WrongPassword)
 from services.profiles.domain.model import PersonalData, Profile
 from services.profiles.domain.service import ProfileService
+from urbanmove_shared.consumer_loop import ConsumerWorker
 from urbanmove_shared.logging import get_correlation_id, get_logger
 from urbanmove_shared.middleware import CORRELATION_HEADER, BodyLimit, CorrelationId
 from urbanmove_shared.ports import Actor, InvalidToken, TokenVerifier
@@ -55,9 +58,15 @@ class ErrorResponse(BaseModel):
     code: str
 
 
+# Texto fijo: el de `http.HTTPStatus`, que FastAPI usaría, cambia con la versión de Python (el 422
+# desde 3.13), y el contrato exportado a contracts/openapi/ no debe depender del intérprete.
+_TEXTOS = {401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 409: "Conflict", 410: "Gone",
+           422: "Unprocessable Content", 429: "Too Many Requests", 503: "Service Unavailable"}
+
+
 def _errores(*estados: int) -> dict[int | str, dict]:
     """Para la documentación de la API: todos los errores tienen la misma forma."""
-    return {estado: {"model": ErrorResponse} for estado in (*estados, 422)}
+    return {estado: {"model": ErrorResponse, "description": _TEXTOS[estado]} for estado in (*estados, 422)}
 
 
 class ProfileResponse(BaseModel):
@@ -95,8 +104,22 @@ def autenticar(
 ActorActual = Annotated[Actor, Depends(autenticar)]
 
 
-def create_app(service: ProfileService, tokens: TokenVerifier) -> FastAPI:
-    app = FastAPI(title="UrbanMove - Perfiles", version="1.0.0")
+def _ciclo_de_vida(worker: ConsumerWorker | None):
+    """Arranca el consumo de eventos con la app y lo para con ella."""
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if worker:
+            worker.start()
+        try:
+            yield
+        finally:
+            if worker:
+                worker.stop()
+    return lifespan
+
+
+def create_app(service: ProfileService, tokens: TokenVerifier, worker: ConsumerWorker | None = None) -> FastAPI:
+    app = FastAPI(title="UrbanMove - Perfiles", version="1.0.0", lifespan=_ciclo_de_vida(worker))
     app.state.tokens = tokens
     app.add_middleware(BodyLimit)
     app.add_middleware(CorrelationId)  # el último añadido es el más externo

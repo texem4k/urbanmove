@@ -44,6 +44,15 @@ class TooManyEmailChanges(IdentityError):
     code = "too_many_email_changes"
 
 
+class TooManyAttempts(IdentityError):
+    """Demasiados intentos de login: la cuenta queda bloqueada un rato."""
+    code = "too_many_attempts"
+
+    def __init__(self, message: str, retry_after: int) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after  # segundos
+
+
 class InvalidToken(IdentityError):
     code = "invalid_token"
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Protocol
 
-from services.identity.domain.model import Account, Session, Tokens
+from services.identity.domain.model import Account, LoginAttempts, Session, Tokens
 from urbanmove_shared.envelope import Envelope
 
 
@@ -34,6 +34,12 @@ class AccountRepository(Protocol):
         ...
 
     def find_by_user_ref(self, user_ref: str) -> Account | None: ...
+
+    def find_login_attempts(self, user_ref: str) -> LoginAttempts | None: ...
+
+    def save_login_attempts(self, before: LoginAttempts, after: LoginAttempts) -> None:
+        """Lanza ConcurrentUpdate si los guardados ya no son `before`. Nunca borra: a cero, se guardan a cero."""
+        ...
 
 
 class TokenService(Protocol):

@@ -1,4 +1,10 @@
-fastapi
-uvicorn
-httpx
-PyJWT
+# Versiones fijas: las probadas. La imagen y la CI instalan exactamente estas.
+# Para subir una, cámbiala aquí y pasa los tests (ver docs/dependencies.md).
+fastapi==0.168.2
+uvicorn==0.58.0
+# FastAPI las arrastra sin versión fija; son las que dan forma a la API y al contrato OpenAPI.
+starlette==1.10.0
+pydantic==2.14.4
+httpx==0.29.0  # llamadas a Identidad
+PyJWT==2.15.1
+boto3==1.45.2  # con BACKEND=aws

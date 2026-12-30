@@ -6,11 +6,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from services.identity.adapters.jwt_tokens import JwtTokenService
-from services.identity.adapters.memory_repository import InMemoryAccountRepository
+from services.identity.adapters.table_repository import TableAccountRepository
 from services.identity.api import create_app
 from services.identity.domain import passwords
 from services.identity.domain.service import IdentityService
 from urbanmove_shared.adapters.memory.clock import FixedClock
+from urbanmove_shared.adapters.memory.outbox_table import InMemoryTransactionalTable
 from urbanmove_shared.adapters.memory.sqs_consumer import InMemoryBus
 
 CLAVE_JWT = "j" * 32
@@ -27,10 +28,11 @@ def _argon2_barato(monkeypatch):
 def ctx():
     """Identidad completa en memoria, con la hora controlada."""
     clock, bus = FixedClock(), InMemoryBus()
-    accounts = InMemoryAccountRepository(bus)
+    table = InMemoryTransactionalTable(publisher=bus)  # publica el outbox al confirmar, como Streams + relay
+    accounts = TableAccountRepository(table)
     tokens = JwtTokenService(CLAVE_JWT, clock, timedelta(minutes=15), timedelta(days=7))
     service = IdentityService(accounts, tokens, clock, pseudonym_key="p" * 32)
-    return SimpleNamespace(clock=clock, bus=bus, accounts=accounts, tokens=tokens, service=service,
+    return SimpleNamespace(clock=clock, bus=bus, table=table, accounts=accounts, tokens=tokens, service=service,
                            jwt_key=CLAVE_JWT)
 
 

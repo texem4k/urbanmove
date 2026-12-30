@@ -1,13 +1,16 @@
 """Casos de uso de Identidad. Sin FastAPI, sin boto3."""
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 import uuid
+from datetime import timedelta
 
 from services.identity.domain.errors import (AccountNotFound, ConcurrentUpdate, InvalidCredentials, InvalidEmail,
-                                             InvalidPassword, InvalidToken, TooManyEmailChanges, WrongPassword)
-from services.identity.domain.model import Account, EmailChange, Role, Tokens
+                                             InvalidPassword, InvalidToken, TooManyAttempts, TooManyEmailChanges,
+                                             WrongPassword)
+from services.identity.domain.model import Account, EmailChange, LoginAttempts, Role, Tokens
 from services.identity.domain.passwords import hash_password, verify_password
 from services.identity.ports import AccountRepository, TokenService
 from urbanmove_shared.envelope import new_event
@@ -18,6 +21,10 @@ SOURCE = "identity"
 PASSWORD_MIN, PASSWORD_MAX = 10, 128
 EMAIL_MAX = 254
 EMAIL_CHANGES_MAX = 10  # reservas sin confirmar por cuenta; una transacción de DynamoDB admite 100 escrituras
+# Intentos de login. OJO: quien conozca un correo puede bloquear esa cuenta 15 minutos a propósito.
+MAX_INTENTOS = 5
+VENTANA_INTENTOS = BLOQUEO = timedelta(minutes=15)
+ESCRITURAS_INTENTO = 3  # si otro intento escribe a la vez, se vuelve a leer
 _PATRON_EMAIL = re.compile(r"[^@\s]+@[^@\s.]+(\.[^@\s.]+)+")
 
 
@@ -57,15 +64,33 @@ class IdentityService:
         account = self._accounts.find_by_email_hash(email_hash)
         if account and (not account.active or account.email_hash != email_hash):  # de baja, o solo reservado
             account = None
-        correcta = verify_password(password, account.password_hash if account else self._hash_senuelo)
-        if account is None or not correcta:
+        if account is None:
+            # Se calcula igual, para que no se note por el tiempo si el correo existe.
+            verify_password(password, self._hash_senuelo)
             raise InvalidCredentials("correo o contraseña incorrectos")
+        # Antes de calcular el hash: una cuenta bloqueada tampoco gasta CPU.
+        self._anotar_intento(account.user_ref)
+        if not verify_password(password, account.password_hash):
+            raise InvalidCredentials("correo o contraseña incorrectos")
+        self._olvidar_intentos(account.user_ref)
         return self._tokens.issue(account)
 
     def refresh(self, refresh_token: str) -> tuple[str, int]:
         """Solo renueva el access token: la sesión termina cuando caduca el refresh original."""
         session = self._tokens.verify_refresh(refresh_token)
-        return self._tokens.issue_access(self._cuenta_activa(session.user_ref), session.auth_time)
+        account = self._cuenta_activa(session.user_ref)
+        if session.session_version != account.session_version:  # sesiones cerradas después de este login
+            raise InvalidToken("token no válido")
+        return self._tokens.issue_access(account, session.auth_time)
+
+    def revoke_sessions(self, access_token: str) -> None:
+        """Cierra todas las sesiones de la cuenta: ningún refresh token anterior sirve ya.
+
+        OJO: los access tokens ya emitidos siguen valiendo hasta que caducan (15 minutos), porque los
+        demás servicios los comprueban sin preguntar a Identidad.
+        """
+        account = self._cuenta_activa(self._tokens.verify_access(access_token))
+        self._accounts.replace(account, account.with_sessions_revoked())
 
     def reserve_email(self, access_token: str, change_id: str, email: str, current_password: str | None,
                       profile_version: int) -> None:
@@ -104,6 +129,39 @@ class IdentityService:
         if account.active:
             self._accounts.replace(account, account.deactivated(self._clock.now()))
 
+    def _anotar_intento(self, ref: str) -> None:
+        """Lanza TooManyAttempts si la cuenta está bloqueada o este intento supera el límite."""
+        for _ in range(ESCRITURAS_INTENTO):
+            ahora = self._clock.now()
+            antes = self._accounts.find_login_attempts(ref) or LoginAttempts(ref)
+            if antes.blocked(ahora):
+                raise TooManyAttempts("demasiados intentos; prueba más tarde", _segundos(antes.blocked_until - ahora))
+            despues = antes.with_attempt(ahora, VENTANA_INTENTOS)
+            bloquear = despues.failures > MAX_INTENTOS
+            if bloquear:
+                despues = antes.with_block(ahora, BLOQUEO)
+            try:
+                self._accounts.save_login_attempts(antes, despues)
+            except ConcurrentUpdate:
+                continue
+            if bloquear:
+                raise TooManyAttempts("demasiados intentos; prueba más tarde", _segundos(BLOQUEO))
+            return
+        # Sin poder anotarlo no se comprueba la contraseña: si no, muchos intentos a la vez saltarían el límite.
+        raise TooManyAttempts("hay otros intentos en curso; repítelo", 1)
+
+    def _olvidar_intentos(self, ref: str) -> None:
+        for _ in range(ESCRITURAS_INTENTO):
+            antes = self._accounts.find_login_attempts(ref)
+            if antes is None or antes == antes.cleared():
+                return
+            try:
+                self._accounts.save_login_attempts(antes, antes.cleared())
+                return
+            except ConcurrentUpdate:
+                continue
+        # Si no se pudo, queda algún intento contado de más: como mucho adelanta un bloqueo.
+
     def _cuenta(self, ref: str) -> Account:
         account = self._accounts.find_by_user_ref(ref)
         if account is None:
@@ -118,6 +176,10 @@ class IdentityService:
 
     def _email_hash(self, email: str) -> str:
         return pseudonymize(email, self._key, "email")
+
+
+def _segundos(duracion: timedelta) -> int:
+    return max(1, math.ceil(duracion.total_seconds()))
 
 
 def _correo_valido(email: str) -> str:

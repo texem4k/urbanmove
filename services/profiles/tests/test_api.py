@@ -1,11 +1,14 @@
 """Tests de la API y del arranque."""
 import json
 import logging
+import time
 import uuid
 from datetime import timedelta
 
+import boto3
 import pytest
 from fastapi.testclient import TestClient
+from moto import mock_aws
 
 from services.profiles import main
 from services.profiles.domain.errors import (ConcurrentUpdate, EmailUnavailable, IdentityUnavailable,
@@ -107,8 +110,29 @@ def test_arranque(ctx, auth):
     for falta in env:
         with pytest.raises(ConfigError):
             build_app({nombre: valor for nombre, valor in env.items() if nombre != falta})
-    with pytest.raises(NotImplementedError):
-        build_app({"BACKEND": "aws"})
+    with pytest.raises(ConfigError):  # la clave pública de .env.example no vale en AWS
+        build_app(env | {"BACKEND": "aws", "JWT_SIGNING_KEY": "clave-solo-para-desarrollo-local-no-usar-en-aws"})
+
+
+def test_arranque_en_aws(monkeypatch, auth):
+    """Contra DynamoDB y SQS de moto: el perfil queda en la tabla, con su evento en el outbox."""
+    for variable in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(variable, "test")
+    env = {"BACKEND": "aws", "AWS_REGION": "us-east-1", "RESOURCE_PREFIX": "um-t-", "JWT_SIGNING_KEY": "k" * 32,
+           "IDENTITY_URL": "http://127.0.0.1:1"}
+    with mock_aws():
+        dynamodb = boto3.client("dynamodb", region_name="us-east-1")
+        dynamodb.create_table(TableName="um-t-profiles", BillingMode="PAY_PER_REQUEST",
+                              AttributeDefinitions=[{"AttributeName": a, "AttributeType": "S"} for a in ("PK", "SK")],
+                              KeySchema=[{"AttributeName": "PK", "KeyType": "HASH"},
+                                         {"AttributeName": "SK", "KeyType": "RANGE"}])
+        boto3.client("sqs", region_name="us-east-1").create_queue(QueueName="um-t-profiles")
+        app = TestClient(build_app(env))  # sin `with`: el consumidor no arranca (moto no admite hilos)
+        valido = auth(key="k" * 32, exp=4102444800, auth_time=int(time.time()))  # el servicio usa la hora real
+        assert app.put("/profiles/ana", json=DATOS, headers=valido).status_code == 503  # Identidad no responde
+        assert app.delete("/profiles/ana", headers=valido).status_code == 204
+        claves = sorted(item["PK"]["S"].split("#")[0] for item in dynamodb.scan(TableName="um-t-profiles")["Items"])
+        assert claves == ["OUTBOX", "PROFILE"]
 
 
 def test_opciones_del_servidor(monkeypatch):

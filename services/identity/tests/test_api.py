@@ -1,18 +1,25 @@
 """Tests de la API y del arranque."""
 import json
 import logging
+import threading
+import time
 import uuid
 from datetime import timedelta
 
+import boto3
 import jwt
 import pytest
 from fastapi.testclient import TestClient
+from moto import mock_aws
 
 from services.identity import main
 from services.identity.domain.errors import ConcurrentUpdate
 from services.identity.domain.service import IdentityService
 from services.identity.main import build_app
-from urbanmove_shared.config import ConfigError
+from services.identity.tests.test_table_repository import crear_tabla
+from urbanmove_shared.adapters.factory import build_publisher, reset_memory_bus
+from urbanmove_shared.config import ConfigError, Settings
+from urbanmove_shared.envelope import new_event
 from urbanmove_shared.logging import JsonFormatter
 
 CREDENCIALES = {"email": "ana@example.com", "password": "una-clave-larga"}
@@ -162,8 +169,31 @@ def test_arranque_en_memoria():
 def test_arranque_mal_configurado():
     with pytest.raises(ConfigError):
         build_app({})  # sin BACKEND no arranca: en memoria se perderían las cuentas
-    with pytest.raises(NotImplementedError):
-        build_app({"BACKEND": "aws"})
+    aws = {"BACKEND": "aws", "JWT_SIGNING_KEY": "j" * 32, "PSEUDONYM_KEY": "p" * 32}
+    for nombre, malo in (("JWT_SIGNING_KEY", None), ("PSEUDONYM_KEY", None),
+                         ("JWT_SIGNING_KEY", "clave-solo-para-desarrollo-local-no-usar-en-aws"),
+                         ("PSEUDONYM_KEY", "seudonimos-solo-para-desarrollo-local-no-usar-en-aws"),
+                         ("PSEUDONYM_KEY", "corta")):
+        env = {k: v for k, v in aws.items() if k != nombre} | ({nombre: malo} if malo else {})
+        with pytest.raises(ConfigError):
+            build_app(env)
+
+
+def test_arranque_en_aws(monkeypatch):
+    """Contra DynamoDB y SQS de moto: el alta queda en la tabla, con su evento en el outbox."""
+    for variable in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(variable, "test")
+    env = {"BACKEND": "aws", "AWS_REGION": "us-east-1", "RESOURCE_PREFIX": "um-t-",
+           "JWT_SIGNING_KEY": "j" * 32, "PSEUDONYM_KEY": "p" * 32}
+    with mock_aws():
+        dynamodb = boto3.client("dynamodb", region_name="us-east-1")
+        crear_tabla(dynamodb, "um-t-identity")
+        boto3.client("sqs", region_name="us-east-1").create_queue(QueueName="um-t-identity")
+        app = TestClient(build_app(env))  # sin `with`: el consumidor no arranca (moto no admite hilos)
+        assert app.post("/auth/register", json=CREDENCIALES).status_code == 201
+        assert app.post("/auth/login", json=CREDENCIALES).status_code == 200
+        claves = sorted(item["PK"]["S"].split("#")[0] for item in dynamodb.scan(TableName="um-t-identity")["Items"])
+        assert claves == ["ACCOUNT", "ATTEMPTS", "EMAIL", "OUTBOX"]
 
 
 def test_opciones_del_servidor(monkeypatch):
@@ -174,3 +204,46 @@ def test_opciones_del_servidor(monkeypatch):
     assert opciones["log_config"] is None  # los logs pasan por nuestro formateador
     assert isinstance(logging.getLogger().handlers[0].formatter, JsonFormatter)
     assert opciones["timeout_graceful_shutdown"] < 30 and opciones["timeout_keep_alive"] > 60
+
+
+def test_el_consumidor_arranca_y_para_con_la_app():
+    """En memoria, la cola es el bus de la factory: un UserDeactivated publicado ahí da de baja la cuenta."""
+    reset_memory_bus()
+    settings = Settings.from_env({"BACKEND": "memory"})
+    with TestClient(build_app({"BACKEND": "memory"})) as app:
+        ref = app.post("/auth/register", json=CREDENCIALES).json()["user_ref"]
+        build_publisher(settings).publish("domain", new_event("UserDeactivated", "profiles", {"user_ref": ref}))
+        limite = time.monotonic() + 5
+        while app.post("/auth/login", json=CREDENCIALES).status_code == 200 and time.monotonic() < limite:
+            time.sleep(0.05)
+        assert app.post("/auth/login", json=CREDENCIALES).status_code == 401
+    assert not any(hilo.name == "identity-events" for hilo in threading.enumerate())
+    reset_memory_bus()
+
+
+def test_demasiados_intentos(client):
+    client.post("/auth/register", json=CREDENCIALES)
+    malas = CREDENCIALES | {"password": "otra-clave-mala"}
+    assert {client.post("/auth/login", json=malas).status_code for _ in range(5)} == {401}
+    respuesta = client.post("/auth/login", json=CREDENCIALES)
+    assert (respuesta.status_code, respuesta.json()["code"]) == (429, "too_many_attempts")
+    assert respuesta.headers["Retry-After"] == str(15 * 60)
+
+
+def test_cerrar_todas_las_sesiones(client, ctx):
+    tokens = _entrar_con_tokens(client)
+    cabecera = {"Authorization": f"Bearer {tokens['access_token']}"}
+    assert client.post("/auth/sessions/revoke").status_code == 401
+    assert client.post("/auth/sessions/revoke", headers=cabecera).status_code == 204
+    respuesta = client.post("/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
+    assert (respuesta.status_code, respuesta.json()["code"]) == (401, "invalid_token")
+    # Un refresh token sin `sv` (firmado con la clave, pero de otra versión del contrato) tampoco vale.
+    claims = jwt.decode(tokens["refresh_token"], ctx.jwt_key, algorithms=["HS256"], issuer="urbanmove-identity",
+                        options={"verify_exp": False})  # lo firmó el reloj fijo de los tests
+    sin_sv = jwt.encode({k: v for k, v in claims.items() if k != "sv"}, ctx.jwt_key, algorithm="HS256")
+    assert client.post("/auth/refresh", json={"refresh_token": sin_sv}).status_code == 401
+
+
+def _entrar_con_tokens(client):
+    client.post("/auth/register", json=CREDENCIALES)
+    return client.post("/auth/login", json=CREDENCIALES).json()

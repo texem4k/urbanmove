@@ -5,11 +5,12 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from services.profiles.adapters.memory_repository import InMemoryProfileRepository
+from services.profiles.adapters.table_repository import TableProfileRepository
 from services.profiles.api import create_app
 from services.profiles.domain.service import ProfileService
 from urbanmove_shared.adapters.jwt_verifier import JwtTokenVerifier
 from urbanmove_shared.adapters.memory.clock import FixedClock
+from urbanmove_shared.adapters.memory.outbox_table import InMemoryTransactionalTable
 from urbanmove_shared.adapters.memory.sqs_consumer import InMemoryBus
 
 CLAVE_JWT = "j" * 32
@@ -31,7 +32,8 @@ class FakeLoginEmail:
 def ctx():
     """Perfiles completo en memoria, con la hora controlada."""
     clock, bus = FixedClock(), InMemoryBus()
-    profiles = InMemoryProfileRepository(bus)
+    table = InMemoryTransactionalTable(publisher=bus)  # publica el outbox al confirmar, como Streams + relay
+    profiles = TableProfileRepository(table)
     login_email = FakeLoginEmail()
     return SimpleNamespace(clock=clock, bus=bus, profiles=profiles, login_email=login_email,
                            service=ProfileService(profiles, login_email, clock))

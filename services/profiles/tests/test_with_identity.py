@@ -7,20 +7,22 @@ from fastapi.testclient import TestClient
 
 from services.identity import consumer as identity_consumer
 from services.identity.adapters.jwt_tokens import JwtTokenService
-from services.identity.adapters.memory_repository import InMemoryAccountRepository
+from services.identity.adapters.table_repository import TableAccountRepository
 from services.identity.api import create_app as create_identity
 from services.identity.domain import passwords
 from services.identity.domain.service import IdentityService
 from services.profiles import consumer as profiles_consumer
 from services.profiles.adapters.http_identity import HttpLoginEmail
-from services.profiles.adapters.memory_repository import InMemoryProfileRepository
+from services.profiles.adapters.table_repository import TableProfileRepository
 from services.profiles.adapters.service_token import ServiceTokenSigner
 from services.profiles.api import create_app as create_profiles
 from services.profiles.domain.errors import ConcurrentUpdate
 from services.profiles.domain.service import ProfileService
 from urbanmove_shared.adapters.jwt_verifier import JwtTokenVerifier
 from urbanmove_shared.adapters.memory.clock import FixedClock
+from urbanmove_shared.adapters.memory.outbox_table import InMemoryTransactionalTable
 from urbanmove_shared.adapters.memory.sqs_consumer import InMemoryBus
+from urbanmove_shared.consumer_loop import process_batch
 
 VIEJO, NUEVO, PASSWORD = "ana@example.com", "nuevo@example.com", "una-clave-larga"
 
@@ -32,15 +34,15 @@ def um(monkeypatch):
     clock, clave = FixedClock(), "j" * 32
     de_identity, de_profiles = InMemoryBus(), InMemoryBus()
     tokens = JwtTokenService(clave, clock, timedelta(minutes=15), timedelta(days=7))
-    identity_service = IdentityService(InMemoryAccountRepository(de_identity), tokens, clock, "p" * 32)
+    identity_service = IdentityService(TableAccountRepository(InMemoryTransactionalTable(publisher=de_identity)), tokens, clock, "p" * 32)
     identity = TestClient(create_identity(identity_service, tokens))
-    repo = InMemoryProfileRepository(de_profiles)
+    repo = TableProfileRepository(InMemoryTransactionalTable(publisher=de_profiles))
     profiles_service = ProfileService(repo, HttpLoginEmail(identity, ServiceTokenSigner(clave, clock)), clock)
     profiles = TestClient(create_profiles(profiles_service, JwtTokenVerifier(clave, clock)))
 
     def entrega_eventos():
-        profiles_consumer.process_batch(de_identity, profiles_service)
-        identity_consumer.process_batch(de_profiles, identity_service)
+        process_batch(de_identity, profiles_consumer.handler(profiles_service))
+        process_batch(de_profiles, identity_consumer.handler(identity_service))
 
     def login(email):
         return identity.post("/auth/login", json={"email": email, "password": PASSWORD})

@@ -33,7 +33,8 @@ class JwtTokenService:
     def issue(self, account: Account) -> Tokens:
         auth_time = self._clock.now()
         access, expires_in = self.issue_access(account, auth_time)
-        refresh = self._firmar({"sub": account.user_ref, "type": "refresh"}, auth_time, self._refresh_ttl)
+        refresh = self._firmar({"sub": account.user_ref, "type": "refresh", "sv": account.session_version},
+                               auth_time, self._refresh_ttl)
         return Tokens(access_token=access, refresh_token=refresh, expires_in=expires_in)
 
     def issue_access(self, account: Account, auth_time: datetime) -> tuple[str, int]:
@@ -45,7 +46,9 @@ class JwtTokenService:
 
     def verify_refresh(self, token: str) -> Session:
         claims = self._verificar(token, "refresh")
-        return Session(claims["sub"], datetime.fromtimestamp(claims["auth_time"], timezone.utc))
+        if type(claims.get("sv")) is not int:
+            raise InvalidToken("token no válido")
+        return Session(claims["sub"], datetime.fromtimestamp(claims["auth_time"], timezone.utc), claims["sv"])
 
     def verify_service(self, token: str) -> None:
         self._verificar(token, "service", PROFILES_ISSUER)
@@ -63,7 +66,7 @@ class JwtTokenService:
             raise InvalidToken("token no válido")
         return claims
 
-    def _firmar(self, claims: dict[str, str], auth_time: datetime, ttl: timedelta) -> str:
+    def _firmar(self, claims: dict[str, Any], auth_time: datetime, ttl: timedelta) -> str:
         ahora = self._clock.now()
         comunes = {"iss": ISSUER, "iat": ahora, "exp": ahora + ttl, "jti": str(uuid.uuid4()),
                    "auth_time": int(auth_time.timestamp())}
