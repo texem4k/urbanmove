@@ -11,10 +11,10 @@ import httpx
 
 from services.profiles.adapters.service_token import ServiceTokenSigner
 from services.profiles.domain.errors import (ConcurrentUpdate, EmailUnavailable, IdentityUnavailable,
-                                             InvalidProfile, NotAuthenticated, TooManyEmailChanges,
+                                             InvalidProfile, TooManyEmailChanges,
                                              WrongPassword)
-from services.profiles.domain.model import Actor
 from urbanmove_shared.logging import get_correlation_id, get_logger
+from urbanmove_shared.ports import Actor, InvalidToken
 
 TIMEOUT_SEGUNDOS = 5.0  # Identidad comprueba la contraseña, que es un cálculo costoso a propósito
 # Cada llamada ocupa uno de los 40 hilos que atienden todas las peticiones. Con este máximo, si
@@ -25,7 +25,7 @@ logger = get_logger(__name__)
 
 # `code` de los errores de Identidad
 _ERRORES = {
-    "invalid_token": (NotAuthenticated, "token no válido"),
+    "invalid_token": (InvalidToken, "token no válido"),
     "wrong_password": (WrongPassword, "para cambiar el correo hace falta la contraseña actual correcta"),
     "email_already_registered": (EmailUnavailable, "el correo ya está registrado"),
     "concurrent_update": (ConcurrentUpdate, "la cuenta cambió mientras se procesaba la petición; repítela"),

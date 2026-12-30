@@ -17,7 +17,7 @@ from services.identity.domain.errors import (ConcurrentUpdate, EmailAlreadyRegis
                                              TooManyEmailChanges, WrongPassword)
 from services.identity.domain.model import Role
 from services.identity.domain.service import IdentityService
-from services.identity.middleware import CORRELATION_HEADER, BodyLimit, CorrelationId
+from urbanmove_shared.middleware import CORRELATION_HEADER, BodyLimit, CorrelationId
 from services.identity.ports import TokenService
 from urbanmove_shared.logging import get_correlation_id, get_logger
 

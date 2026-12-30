@@ -5,10 +5,10 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from services.profiles.adapters.jwt_verifier import JwtTokenVerifier
 from services.profiles.adapters.memory_repository import InMemoryProfileRepository
 from services.profiles.api import create_app
 from services.profiles.domain.service import ProfileService
+from urbanmove_shared.adapters.jwt_verifier import JwtTokenVerifier
 from urbanmove_shared.adapters.memory.clock import FixedClock
 from urbanmove_shared.adapters.memory.sqs_consumer import InMemoryBus
 

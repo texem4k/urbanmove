@@ -47,10 +47,6 @@ class TooManyEmailChanges(ProfileError):
     code = "too_many_email_changes"
 
 
-class NotAuthenticated(ProfileError):
-    code = "invalid_token"  # el mismo que Identidad
-
-
 class RecentLoginRequired(ProfileError):
     """Hay que volver a introducir la contraseña: renovar el token no basta."""
     code = "recent_login_required"

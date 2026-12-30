@@ -33,12 +33,3 @@ class Profile:
         guardados, aunque la API deja de mostrarlos.
         """
         return replace(self, active=False, deactivated_at=ahora)
-
-
-@dataclass(frozen=True)
-class Actor:
-    """Quién hace la petición, según su access token."""
-    user_ref: str
-    role: str
-    auth_time: datetime  # cuándo introdujo la contraseña; renovar el token no lo cambia
-    access_token: str = field(default="", repr=False)  # para actuar en su nombre ante Identidad

@@ -8,7 +8,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from services.profiles import main
-from services.profiles.adapters.jwt_verifier import JwtTokenVerifier
 from services.profiles.domain.errors import (ConcurrentUpdate, EmailUnavailable, IdentityUnavailable,
                                              TooManyEmailChanges, WrongPassword)
 from services.profiles.main import build_app
@@ -121,8 +120,3 @@ def test_opciones_del_servidor(monkeypatch):
     assert opciones["log_config"] is None  # los logs pasan por nuestro formateador
     assert isinstance(logging.getLogger().handlers[0].formatter, JsonFormatter)
     assert opciones["timeout_graceful_shutdown"] < 30 and opciones["timeout_keep_alive"] > 60
-
-
-def test_clave_de_firma_corta(ctx):
-    with pytest.raises(ValueError):
-        JwtTokenVerifier("corta", ctx.clock)

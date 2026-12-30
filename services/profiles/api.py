@@ -13,17 +13,17 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
 from services.profiles.domain.errors import (ConcurrentUpdate, EmailUnavailable, Forbidden,
-                                             IdentityUnavailable, InvalidProfile, NotAuthenticated,
+                                             IdentityUnavailable, InvalidProfile,
                                              ProfileDeactivated, ProfileError, ProfileNotFound,
                                              RecentLoginRequired, TooManyEmailChanges, WrongPassword)
-from services.profiles.domain.model import Actor, PersonalData, Profile
+from services.profiles.domain.model import PersonalData, Profile
 from services.profiles.domain.service import ProfileService
-from services.profiles.middleware import CORRELATION_HEADER, BodyLimit, CorrelationId
-from services.profiles.ports import TokenVerifier
 from urbanmove_shared.logging import get_correlation_id, get_logger
+from urbanmove_shared.middleware import CORRELATION_HEADER, BodyLimit, CorrelationId
+from urbanmove_shared.ports import Actor, InvalidToken, TokenVerifier
 
 _ESTADOS = {InvalidProfile: 422, ProfileNotFound: 404, ProfileDeactivated: 410, ConcurrentUpdate: 409,
-            EmailUnavailable: 409, NotAuthenticated: 401, Forbidden: 403, WrongPassword: 403,
+            EmailUnavailable: 409, Forbidden: 403, WrongPassword: 403,
             RecentLoginRequired: 403, TooManyEmailChanges: 429, IdentityUnavailable: 503}
 logger = get_logger(__name__)
 
@@ -87,7 +87,7 @@ def autenticar(
     cabecera: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))],
 ) -> Actor:
     if cabecera is None:
-        raise NotAuthenticated("falta el token de acceso")
+        raise InvalidToken("falta el token de acceso")
     return request.app.state.tokens.verify_access(cabecera.credentials)
 
 
@@ -103,9 +103,13 @@ def create_app(service: ProfileService, tokens: TokenVerifier) -> FastAPI:
 
     @app.exception_handler(ProfileError)
     async def error_de_dominio(_: Request, exc: ProfileError) -> JSONResponse:
-        estado = _ESTADOS.get(type(exc), 400)
-        cabeceras = {"WWW-Authenticate": "Bearer"} if estado == 401 else None
-        return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=estado, headers=cabeceras)
+        return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=_ESTADOS.get(type(exc), 400))
+
+    @app.exception_handler(InvalidToken)
+    async def sin_autenticar(_: Request, exc: InvalidToken) -> JSONResponse:
+        """El token es de `shared`, así que su error no es un ProfileError."""
+        return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=401,
+                            headers={"WWW-Authenticate": "Bearer"})
 
     @app.exception_handler(RequestValidationError)
     async def peticion_invalida(_: Request, exc: RequestValidationError) -> JSONResponse:

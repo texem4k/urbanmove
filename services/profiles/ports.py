@@ -4,8 +4,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Protocol
 
-from services.profiles.domain.model import Actor, Profile
+from services.profiles.domain.model import Profile
 from urbanmove_shared.envelope import Envelope
+from urbanmove_shared.ports import Actor
 
 
 class ProfileRepository(Protocol):
@@ -38,13 +39,7 @@ class LoginEmail(Protocol):
                 profile_version: int) -> None:
         """Reserva el correo sin cambiar el login. El cambio se activa con el evento que lleva `change_id`.
 
-        Lanza EmailUnavailable, WrongPassword, InvalidProfile, NotAuthenticated, ConcurrentUpdate,
+        Lanza EmailUnavailable, WrongPassword, InvalidProfile, InvalidToken (de `shared`), ConcurrentUpdate,
         TooManyEmailChanges o IdentityUnavailable.
         """
-        ...
-
-
-class TokenVerifier(Protocol):
-    def verify_access(self, token: str) -> Actor:
-        """Lanza NotAuthenticated si el token no es un access token válido."""
         ...

@@ -6,8 +6,9 @@ import pytest
 
 from services.profiles.domain.errors import (ConcurrentUpdate, EmailUnavailable, Forbidden, IdentityUnavailable,
                                              InvalidProfile, ProfileDeactivated, ProfileNotFound, RecentLoginRequired)
-from services.profiles.domain.model import Actor, PersonalData
+from services.profiles.domain.model import PersonalData
 from urbanmove_shared.adapters.memory.clock import FixedClock
+from urbanmove_shared.ports import Actor
 
 AHORA = FixedClock().now()
 ANA = Actor("ana", "user", AHORA)

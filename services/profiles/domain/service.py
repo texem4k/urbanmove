@@ -9,10 +9,10 @@ from datetime import timedelta
 
 from services.profiles.domain.errors import (Forbidden, InvalidProfile, ProfileDeactivated, ProfileNotFound,
                                              RecentLoginRequired)
-from services.profiles.domain.model import Actor, PersonalData, Profile
+from services.profiles.domain.model import PersonalData, Profile
 from services.profiles.ports import LoginEmail, ProfileRepository
 from urbanmove_shared.envelope import new_event
-from urbanmove_shared.ports import Clock
+from urbanmove_shared.ports import Actor, Clock
 
 SOURCE = "profiles"
 ADMIN = "admin"

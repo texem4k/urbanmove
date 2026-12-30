@@ -13,12 +13,12 @@ from services.identity.domain import passwords
 from services.identity.domain.service import IdentityService
 from services.profiles import consumer as profiles_consumer
 from services.profiles.adapters.http_identity import HttpLoginEmail
-from services.profiles.adapters.jwt_verifier import JwtTokenVerifier
 from services.profiles.adapters.memory_repository import InMemoryProfileRepository
 from services.profiles.adapters.service_token import ServiceTokenSigner
 from services.profiles.api import create_app as create_profiles
 from services.profiles.domain.errors import ConcurrentUpdate
 from services.profiles.domain.service import ProfileService
+from urbanmove_shared.adapters.jwt_verifier import JwtTokenVerifier
 from urbanmove_shared.adapters.memory.clock import FixedClock
 from urbanmove_shared.adapters.memory.sqs_consumer import InMemoryBus
 

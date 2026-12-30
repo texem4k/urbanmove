@@ -16,12 +16,12 @@ import uvicorn
 from fastapi import FastAPI
 
 from services.profiles.adapters.http_identity import HttpLoginEmail, identity_client
-from services.profiles.adapters.jwt_verifier import JwtTokenVerifier
 from services.profiles.adapters.memory_repository import InMemoryProfileRepository
 from services.profiles.adapters.service_token import ServiceTokenSigner
 from services.profiles.api import create_app
 from services.profiles.domain.service import ProfileService
 from urbanmove_shared.adapters.factory import build_clock, build_publisher
+from urbanmove_shared.adapters.jwt_verifier import JwtTokenVerifier
 from urbanmove_shared.config import Settings, env_int, env_str
 from urbanmove_shared.logging import configure_logging
 

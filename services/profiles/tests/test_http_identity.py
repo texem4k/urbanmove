@@ -11,11 +11,11 @@ import pytest
 from services.profiles.adapters.http_identity import MAX_LLAMADAS, HttpLoginEmail, identity_client
 from services.profiles.adapters.service_token import ServiceTokenSigner
 from services.profiles.domain.errors import (ConcurrentUpdate, EmailUnavailable, IdentityUnavailable,
-                                             InvalidProfile, NotAuthenticated, TooManyEmailChanges,
+                                             InvalidProfile, TooManyEmailChanges,
                                              WrongPassword)
-from services.profiles.domain.model import Actor
 from urbanmove_shared.adapters.memory.clock import FixedClock
 from urbanmove_shared.logging import set_correlation_id
+from urbanmove_shared.ports import Actor, InvalidToken
 
 CLOCK = FixedClock()
 CLAVE = "j" * 32
@@ -44,7 +44,7 @@ def test_peticion_que_recibe_identidad():
 
 
 @pytest.mark.parametrize("respuesta, error", [
-    (httpx.Response(401, json={"code": "invalid_token"}), NotAuthenticated),
+    (httpx.Response(401, json={"code": "invalid_token"}), InvalidToken),
     (httpx.Response(403, json={"code": "wrong_password"}), WrongPassword),
     (httpx.Response(409, json={"code": "email_already_registered"}), EmailUnavailable),
     (httpx.Response(409, json={"code": "concurrent_update"}), ConcurrentUpdate),
