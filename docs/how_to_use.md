@@ -62,5 +62,5 @@ worker.stop()    # al pararla
 ```
 - Un evento que falla no se confirma: SQS lo reintenta y, si sigue fallando, acaba en la DLQ. Los demás del lote siguen.
 - La entrega es at-least-once: `handle` debe dar el mismo resultado si un evento llega dos veces, o usar `process_once`.
-- `stop` no espera a que acabe una lectura larga de SQS (hasta 20 s): lo leído y no confirmado vuelve a la cola.
+- `stop` espera como mucho 8 s, aunque una lectura larga de SQS dure hasta 20: lo leído y no confirmado vuelve a la cola, así que no se pierde.
 - Ejemplo completo: `services/identity/main.py`.

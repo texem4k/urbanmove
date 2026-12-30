@@ -289,7 +289,7 @@ def test_login_calcula_la_contrasena_aunque_el_correo_no_exista(ctx, monkeypatch
     assert len(calculos) == 1
 
 
-def test_la_baja_marca_la_cuenta_sin_borrar_nada(ctx):
+def test_la_baja_marca_la_cuenta_y_solo_vacia_la_contrasena(ctx):
     account = ctx.service.register(EMAIL, PASSWORD)
     tokens = ctx.service.login(EMAIL, PASSWORD)
     antes = ctx.accounts.find_by_user_ref(account.user_ref)
@@ -299,7 +299,8 @@ def test_la_baja_marca_la_cuenta_sin_borrar_nada(ctx):
     ctx.service.deactivate(account.user_ref)  # repetir no falla ni cambia la fecha
 
     despues = ctx.accounts.find_by_user_ref(account.user_ref)
-    assert despues == replace(antes, active=False, deactivated_at=momento, version=antes.version + 1)
+    assert despues == replace(antes, active=False, deactivated_at=momento, password_hash="",
+                              version=antes.version + 1)
     with pytest.raises(InvalidCredentials):
         ctx.service.login(EMAIL, PASSWORD)
     with pytest.raises(InvalidToken):

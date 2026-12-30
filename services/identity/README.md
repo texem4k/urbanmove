@@ -86,7 +86,7 @@ El resultado no depende del orden de los eventos, porque todos llevan el `change
 
 ## Baja
 
-**No se borra ningún dato.** La cuenta se marca como dada de baja (`active`, `deactivated_at`) y conserva todo. Deja de poder entrar y de ocupar su correo: la persona puede volver a registrarse, pero será una cuenta nueva con otro `user_ref`.
+**No se borra ningún dato, salvo el hash de la contraseña.** La cuenta se marca como dada de baja (`active`, `deactivated_at`) y conserva todo lo demás. `password_hash` se vacía: tras la baja nadie lo vuelve a leer y, si la tabla se filtrara, permitiría probar contraseñas sin límite. Deja de poder entrar y de ocupar su correo: la persona puede volver a registrarse, pero será una cuenta nueva con otro `user_ref`.
 
 ## Diferencias con el plan
 
@@ -102,7 +102,7 @@ Se escribe con la tabla transaccional de `shared` (`urbanmove_shared.transaction
 
 | Elemento | `PK` | `SK` | Atributos |
 | :--- | :--- | :--- | :--- |
-| Cuenta | `ACCOUNT#<user_ref>` | `ACCOUNT` | `role`, `status` (`ACTIVE` o `DEACTIVATED`), `created_at`, `deactivated_at` (solo tras la baja), `user_id`, `email_hash`, `password_hash`, `email_changes` (JSON), `profile_version_seen`, `session_version`, `version` |
+| Cuenta | `ACCOUNT#<user_ref>` | `ACCOUNT` | `role`, `status` (`ACTIVE` o `DEACTIVATED`), `created_at`, `deactivated_at` (solo tras la baja), `user_id`, `email_hash`, `password_hash` (vacío tras la baja), `email_changes` (JSON), `profile_version_seen`, `session_version`, `version` |
 | Correo ocupado | `EMAIL#<email_hash>` | `EMAIL` | `user_ref`, `status` (`ACTIVE` o `RELEASED`) |
 | Intentos de login | `ATTEMPTS#<user_ref>` | `LOGIN` | `failures`, `window_start`, `blocked_until` (`""` si no hay), `version` |
 | Evento | `OUTBOX#<event_id>` | `EVENT` | El formato de `shared/urbanmove_shared/outbox.py` |

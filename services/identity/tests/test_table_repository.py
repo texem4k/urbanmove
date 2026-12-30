@@ -106,7 +106,7 @@ def test_un_correo_liberado_se_marca_y_otro_lo_reutiliza(ctx):
     assert ctx.contar() == elementos + 2  # la cuenta y su evento: el candado se reutiliza
 
 
-def test_la_baja_conserva_todo_y_libera_los_correos(ctx):
+def test_la_baja_conserva_todo_salvo_la_contrasena_y_libera_los_correos(ctx):
     guardada = alta(ctx, cuenta())
     ctx.repo.replace(guardada, guardada.with_email_reserved("h-nuevo", 1, "c1")[0])
     leida = ctx.repo.find_by_user_ref("r1")
@@ -114,7 +114,9 @@ def test_la_baja_conserva_todo_y_libera_los_correos(ctx):
     ctx.repo.replace(leida, leida.deactivated(AHORA + timedelta(hours=1)))
 
     de_baja = ctx.repo.find_by_user_ref("r1")
-    assert de_baja == replace(leida, active=False, deactivated_at=AHORA + timedelta(hours=1), version=3)
+    assert de_baja == replace(leida, active=False, deactivated_at=AHORA + timedelta(hours=1),
+                              password_hash="", version=3)
+    assert ctx.table.get("ACCOUNT#r1", "ACCOUNT")["password_hash"] == ""  # el atributo sigue, vacío
     assert ctx.table.get("ACCOUNT#r1", "ACCOUNT")["status"] == "DEACTIVATED"
     assert {ctx.table.get(f"EMAIL#{h}", "EMAIL")["status"] for h in ("h-ana", "h-nuevo")} == {"RELEASED"}
     assert ctx.contar() == elementos

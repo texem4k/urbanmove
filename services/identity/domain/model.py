@@ -90,11 +90,14 @@ class Account:
         return replace(self, session_version=self.session_version + 1)
 
     def deactivated(self, ahora: datetime) -> "Account":
-        """Baja lógica: se marca, sin borrar ningún dato.
+        """Baja lógica: se marca y se conservan los datos, salvo el hash de la contraseña.
 
+        El hash se vacía porque, tras la baja, nadie lo vuelve a leer (login y reserva de correo
+        rechazan antes la cuenta inactiva, y no hay reactivación) y solo sería un riesgo: con la tabla
+        filtrada se podrían probar contraseñas sin límite, y mucha gente las repite en otros sitios.
         OJO: se aparta del plan (§8), que pide destruir la relación entre la persona y su seudónimo.
         """
-        return replace(self, active=False, deactivated_at=ahora)
+        return replace(self, active=False, deactivated_at=ahora, password_hash="")
 
 
 @dataclass(frozen=True)
