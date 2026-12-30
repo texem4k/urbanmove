@@ -14,12 +14,14 @@ DURACION = timedelta(seconds=60)  # se firma uno para cada llamada
 
 
 class ServiceTokenSigner:
-    """Firma con la clave de los JWT, que solo tienen los servicios: un usuario no puede fabricarlo."""
+    """Firma con `SERVICE_TOKEN_KEY`, que solo tienen Perfiles e Identidad: ni un usuario ni otro servicio
+    pueden fabricarlo. Identidad rechaza los que vivan más de 60 s."""
 
     def __init__(self, key: str, clock: Clock) -> None:
         self._key = key
         self._clock = clock
 
     def sign(self) -> str:
-        claims = {"iss": ISSUER, "type": "service", "exp": self._clock.now() + DURACION}
+        ahora = self._clock.now()
+        claims = {"iss": ISSUER, "type": "service", "iat": ahora, "exp": ahora + DURACION}
         return jwt.encode(claims, self._key, algorithm=ALGORITHM)

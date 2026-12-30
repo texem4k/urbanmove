@@ -8,10 +8,19 @@ from __future__ import annotations
 from services.profiles.domain.service import ProfileService
 from urbanmove_shared.consumer_loop import Handler
 from urbanmove_shared.envelope import Envelope, EnvelopeError
+from urbanmove_shared.logging import get_logger
+
+ORIGEN = "identity"  # `UserRegistered` solo lo puede emitir Identidad
+logger = get_logger(__name__)
 
 
 def handle(event: Envelope, service: ProfileService) -> None:
     if event.event_type != "UserRegistered":
+        return
+    if event.source != ORIGEN:
+        # Se confirma sin aplicarlo: reintentarlo no cambiaría nada.
+        logger.warning("evento de un origen no esperado: se ignora",
+                       extra={"event_id": event.event_id, "event_type": event.event_type, "source": event.source})
         return
     ref = event.data.get("user_ref")
     if not isinstance(ref, str) or not ref:

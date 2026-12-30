@@ -35,9 +35,10 @@ class ProfileRepository(Protocol):
 class LoginEmail(Protocol):
     """El correo con el que se inicia sesión, del que es dueña Identidad."""
 
-    def reserve(self, actor: Actor, change_id: str, email: str, current_password: str | None,
-                profile_version: int) -> None:
-        """Reserva el correo sin cambiar el login. El cambio se activa con el evento que lleva `change_id`.
+    def reserve(self, actor: Actor, email: str, current_password: str | None, profile_version: int) -> str:
+        """Reserva el correo sin cambiar el login y devuelve el id del cambio, que el evento debe llevar.
+
+        Repetirla con el mismo correo y la misma versión devuelve el mismo id.
 
         Lanza EmailUnavailable, WrongPassword, InvalidProfile, InvalidToken (de `shared`), ConcurrentUpdate,
         TooManyEmailChanges o IdentityUnavailable.

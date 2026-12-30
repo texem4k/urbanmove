@@ -15,6 +15,7 @@ from urbanmove_shared.adapters.memory.outbox_table import InMemoryTransactionalT
 from urbanmove_shared.adapters.memory.sqs_consumer import InMemoryBus
 
 CLAVE_JWT = "j" * 32
+CLAVE_SERVICIO = "s" * 32
 
 
 @pytest.fixture(autouse=True)
@@ -30,7 +31,7 @@ def ctx():
     clock, bus = FixedClock(), InMemoryBus()
     table = InMemoryTransactionalTable(publisher=bus)  # publica el outbox al confirmar, como Streams + relay
     accounts = TableAccountRepository(table)
-    tokens = JwtTokenService(CLAVE_JWT, clock, timedelta(minutes=15), timedelta(days=7))
+    tokens = JwtTokenService(CLAVE_JWT, clock, timedelta(minutes=15), timedelta(days=7), CLAVE_SERVICIO)
     service = IdentityService(accounts, tokens, clock, pseudonym_key="p" * 32)
     return SimpleNamespace(clock=clock, bus=bus, table=table, accounts=accounts, tokens=tokens, service=service,
                            jwt_key=CLAVE_JWT)
@@ -44,7 +45,8 @@ def client(ctx):
 @pytest.fixture
 def service_token(ctx):
     """Como el que firma Perfiles; los argumentos permiten estropearlo."""
-    def crear(key=CLAVE_JWT, **cambios):
-        claims = {"iss": "urbanmove-profiles", "type": "service", "exp": ctx.clock.now() + timedelta(seconds=60)}
+    def crear(key=CLAVE_SERVICIO, **cambios):
+        ahora = ctx.clock.now()
+        claims = {"iss": "urbanmove-profiles", "type": "service", "iat": ahora, "exp": ahora + timedelta(seconds=60)}
         return jwt.encode(claims | cambios, key, algorithm="HS256")
     return crear

@@ -57,6 +57,7 @@ def env_bool(env: Mapping[str, str], nombre: str, defecto: bool = False) -> bool
 SECRETOS_DE_EJEMPLO = frozenset({
     "clave-solo-para-desarrollo-local-no-usar-en-aws",
     "seudonimos-solo-para-desarrollo-local-no-usar-en-aws",
+    "token-de-servicio-solo-para-desarrollo-local-no-usar-en-aws",
 })
 LONGITUD_MINIMA_SECRETO = 32  # bytes
 

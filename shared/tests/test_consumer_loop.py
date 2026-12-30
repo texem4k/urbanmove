@@ -1,6 +1,7 @@
 """Bucle de consumo: `process_batch`, `ConsumerWorker` y `build_consumer` con SQS (moto)."""
 import json
 import threading
+import time
 
 import boto3
 import pytest
@@ -13,7 +14,7 @@ from urbanmove_shared.adapters.memory.sqs_consumer import InMemoryBus
 from urbanmove_shared.config import ConfigError, Settings
 from urbanmove_shared.consumer_loop import ConsumerWorker, process_batch
 from urbanmove_shared.envelope import new_event
-from urbanmove_shared.logging import get_correlation_id
+from urbanmove_shared.logging import get_correlation_id, set_correlation_id
 
 
 def _evento(tipo="UserRegistered"):
@@ -44,6 +45,82 @@ def test_un_fallo_no_para_el_lote_y_ese_evento_se_reintenta(caplog):
     bus.redeliver_unacked()
     assert [d.envelope.event_id for d in bus.poll()] == [malo.event_id]
     assert [r.event_id for r in caplog.records] == [malo.event_id]
+
+
+def test_un_ack_que_falla_no_corta_el_lote(caplog):
+    bus = InMemoryBus()
+    eventos = [_evento(), _evento(), _evento()]
+    for e in eventos:
+        bus.publish("domain", e)
+    ack = bus.ack
+
+    def ack_que_falla_con_el_primero(delivery):
+        if delivery.envelope.event_id == eventos[0].event_id:
+            raise ConnectionError("sin red")
+        ack(delivery)
+
+    bus.ack = ack_que_falla_con_el_primero
+    vistos = []
+    assert process_batch(bus, lambda e: vistos.append(e.event_id)) == 2
+    assert vistos == [e.event_id for e in eventos]
+    bus.redeliver_unacked()
+    assert [d.envelope.event_id for d in bus.poll()] == [eventos[0].event_id]  # se volverá a entregar
+    assert [r.event_id for r in caplog.records] == [eventos[0].event_id]
+
+
+def test_el_correlation_id_no_se_queda_en_el_hilo():
+    bus = InMemoryBus()
+    bus.publish("domain", _evento())
+    set_correlation_id("el-de-fuera")
+    process_batch(bus, lambda _: None)
+    assert get_correlation_id() == "el-de-fuera"
+
+
+def test_el_worker_se_puede_volver_a_arrancar():
+    bus, procesados = InMemoryBus(), []
+    worker = ConsumerWorker(bus, lambda e: procesados.append(e.event_id))
+    for _ in range(2):
+        worker.start()
+        with pytest.raises(RuntimeError):
+            worker.start()  # dos hilos a la vez no
+        evento = _evento()
+        bus.publish("domain", evento)
+        try:
+            _esperar(lambda: evento.event_id in procesados)
+        finally:
+            worker.stop()
+        assert not worker.running
+
+
+def test_healthy_refleja_los_fallos_al_leer(monkeypatch):
+    monkeypatch.setattr(consumer_loop, "ESPERA_TRAS_ERROR", 0.01)
+    bus, sin_red = InMemoryBus(), threading.Event()
+    poll = bus.poll
+    sin_red.set()
+
+    def poll_sin_red(*args):
+        if sin_red.is_set():
+            raise ConnectionError("sin red")
+        return poll(*args)
+
+    monkeypatch.setattr(bus, "poll", poll_sin_red)
+    worker = ConsumerWorker(bus, lambda _: None)
+    assert worker.healthy  # aún no ha arrancado: no ha fallado nada
+    worker.start()
+    try:
+        _esperar(lambda: not worker.healthy)
+        sin_red.clear()  # vuelve la red: una lectura buena lo cura
+        _esperar(lambda: worker.healthy)
+    finally:
+        worker.stop()
+    assert not worker.healthy  # parado ya no consume
+
+
+def _esperar(condicion, segundos=5.0):
+    limite = time.monotonic() + segundos
+    while not condicion():
+        assert time.monotonic() < limite, "no se cumplió a tiempo"
+        time.sleep(0.01)
 
 
 def test_el_worker_procesa_en_segundo_plano_y_para():

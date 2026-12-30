@@ -1,7 +1,6 @@
 """API HTTP de Identidad: traduce HTTP <-> dominio."""
 from __future__ import annotations
 
-import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from http import HTTPStatus
@@ -15,7 +14,8 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
 from services.identity.domain.errors import (ConcurrentUpdate, EmailAlreadyRegistered, IdentityError,
-                                             InvalidCredentials, InvalidEmail, InvalidPassword, InvalidToken,
+                                             InvalidCredentials, InvalidEmail, InvalidPassword,
+                                             InvalidServiceToken, InvalidToken,
                                              TooManyAttempts, TooManyEmailChanges, WrongPassword)
 from services.identity.domain.model import Role
 from services.identity.domain.service import IdentityService
@@ -25,7 +25,7 @@ from urbanmove_shared.logging import get_correlation_id, get_logger
 from urbanmove_shared.middleware import CORRELATION_HEADER, BodyLimit, CorrelationId
 
 _ESTADOS = {InvalidEmail: 422, InvalidPassword: 422, EmailAlreadyRegistered: 409, ConcurrentUpdate: 409,
-            TooManyEmailChanges: 429, TooManyAttempts: 429, InvalidCredentials: 401, InvalidToken: 401,
+            TooManyEmailChanges: 429, TooManyAttempts: 429, InvalidCredentials: 401, InvalidToken: 401, InvalidServiceToken: 401,
             WrongPassword: 403}
 logger = get_logger(__name__)
 
@@ -59,6 +59,10 @@ class EmailChangeRequest(_Peticion):
     email: Texto = Field(repr=False)
     current_password: Texto | None = Field(default=None, repr=False)
     profile_version: int = Field(ge=0, lt=2**53)
+
+
+class EmailChangeReserved(BaseModel):
+    change_id: str = Field(description="Va en el `email_change_id` del evento `UserProfileUpdated`.")
 
 
 class ErrorResponse(BaseModel):
@@ -155,10 +159,13 @@ def create_app(service: IdentityService, tokens: TokenService, worker: ConsumerW
         return JSONResponse({"detail": "error interno", "code": "internal_error"}, status_code=500,
                             headers={CORRELATION_HEADER: get_correlation_id() or ""})
 
-    @app.get("/health")
-    async def health() -> dict[str, str]:
+    @app.get("/health", responses={503: {"description": "El consumidor de eventos no funciona"}})
+    async def health() -> JSONResponse:
         # `async`: así no espera un hilo libre detrás de los logins, que los ocupan calculando.
-        return {"status": "ok"}
+        # Si el consumidor de eventos murió o no puede leer la cola, ECS debe reemplazar la tarea.
+        if worker is not None and not worker.healthy:
+            return JSONResponse({"status": "degraded"}, status_code=503)
+        return JSONResponse({"status": "ok"})
 
     @app.post("/auth/register", status_code=201, responses=_errores(409))
     def register(body: Credentials) -> RegisteredUser:
@@ -186,12 +193,13 @@ def create_app(service: IdentityService, tokens: TokenService, worker: ConsumerW
         siguen valiendo hasta que caducan (15 minutos como máximo)."""
         service.revoke_sessions(token)
 
-    @app.put("/auth/email-changes/{change_id}", status_code=204, dependencies=[Depends(solo_perfiles)],
-             responses=_errores(401, 403, 409, 429))
-    def reserve_email(change_id: uuid.UUID, body: EmailChangeRequest, token: TokenDeAcceso) -> None:
+    @app.post("/auth/email-changes", dependencies=[Depends(solo_perfiles)], responses=_errores(401, 403, 409, 429))
+    def reserve_email(body: EmailChangeRequest, token: TokenDeAcceso) -> EmailChangeReserved:
         """Solo lo puede llamar Perfiles, antes de guardar un correo nuevo. El login no cambia hasta que
-        llega su evento `UserProfileUpdated` con este mismo `email_change_id`."""
-        service.reserve_email(token, str(change_id), body.email, body.current_password, body.profile_version)
+        llega un evento `UserProfileUpdated` con el `email_change_id` devuelto. Repetir la petición con el
+        mismo correo y la misma `profile_version` devuelve el mismo id."""
+        change_id = service.reserve_email(token, body.email, body.current_password, body.profile_version)
+        return EmailChangeReserved(change_id=change_id)
 
     return app
 

@@ -18,9 +18,12 @@ sys.path[:0] = [str(RAIZ), str(RAIZ / "shared")]
 
 # Valores solo para construir la app: no se arranca ni se llama a nada.
 _CLAVE = "solo-para-exportar-el-contrato-openapi"
+_CLAVE_SERVICIO = "token-de-servicio-solo-para-exportar-el-contrato"
 SERVICIOS = {
-    "identity": {"BACKEND": "memory", "JWT_SIGNING_KEY": _CLAVE, "PSEUDONYM_KEY": _CLAVE},
-    "profiles": {"BACKEND": "memory", "JWT_SIGNING_KEY": _CLAVE, "IDENTITY_URL": "http://identity"},
+    "identity": {"BACKEND": "memory", "JWT_SIGNING_KEY": _CLAVE, "PSEUDONYM_KEY": _CLAVE,
+                 "SERVICE_TOKEN_KEY": _CLAVE_SERVICIO},
+    "profiles": {"BACKEND": "memory", "JWT_SIGNING_KEY": _CLAVE, "SERVICE_TOKEN_KEY": _CLAVE_SERVICIO,
+                 "IDENTITY_URL": "http://identity"},
 }
 
 

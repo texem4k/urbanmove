@@ -13,7 +13,7 @@ from moto import mock_aws
 
 from services.identity.adapters.table_repository import TableAccountRepository
 from services.identity.domain.errors import ConcurrentUpdate, EmailAlreadyRegistered
-from services.identity.domain.model import Account, EmailChange, LoginAttempts, Role
+from services.identity.domain.model import Account, LoginAttempts, Role
 from urbanmove_shared.adapters.aws.dynamodb_table import DynamoTransactionalTable
 from urbanmove_shared.adapters.memory.outbox_table import InMemoryTransactionalTable
 from urbanmove_shared.envelope import new_event
@@ -58,7 +58,7 @@ def alta(ctx, account):
 def test_alta_guarda_cuenta_candado_y_evento(ctx):
     guardada = alta(ctx, cuenta())
     assert guardada == replace(cuenta(), version=1)
-    assert type(guardada.version) is int and type(guardada.confirmed_profile_version) is int  # nunca Decimal
+    assert type(guardada.version) is int and type(guardada.profile_version_seen) is int  # nunca Decimal
     assert ctx.table.get("EMAIL#h-ana", "EMAIL") == {"PK": "EMAIL#h-ana", "SK": "EMAIL", "user_ref": "r1",
                                                     "status": "ACTIVE"}
     assert ctx.repo.find_by_email_hash("h-ana") == guardada
@@ -74,7 +74,7 @@ def test_un_correo_ocupado_no_escribe_nada(ctx):
 
 def test_reservas_ida_y_vuelta(ctx):
     guardada = alta(ctx, cuenta())
-    reservada = guardada.with_email_reserved(EmailChange("c1", "h-nuevo", 4))
+    reservada = guardada.with_email_reserved("h-nuevo", 4, "c1")[0]
     ctx.repo.replace(guardada, reservada)
     leida = ctx.repo.find_by_user_ref("r1")
     assert leida == replace(reservada, version=2)
@@ -83,19 +83,19 @@ def test_reservas_ida_y_vuelta(ctx):
 
 def test_version_vieja_no_cambia_nada(ctx):
     guardada = alta(ctx, cuenta())
-    ctx.repo.replace(guardada, guardada.with_email_reserved(EmailChange("c1", "h-nuevo", 1)))
+    ctx.repo.replace(guardada, guardada.with_email_reserved("h-nuevo", 1, "c1")[0])
     with pytest.raises(ConcurrentUpdate):
-        ctx.repo.replace(guardada, guardada.with_email_reserved(EmailChange("c2", "h-otro", 2)))
+        ctx.repo.replace(guardada, guardada.with_email_reserved("h-otro", 2, "c2")[0])
     assert ctx.table.get("EMAIL#h-otro", "EMAIL") is None
     assert [c.change_id for c in ctx.repo.find_by_user_ref("r1").email_changes] == ["c1"]
 
 
 def test_un_correo_liberado_se_marca_y_otro_lo_reutiliza(ctx):
     guardada = alta(ctx, cuenta())
-    reservada = guardada.with_email_reserved(EmailChange("c1", "h-nuevo", 1))
+    reservada = guardada.with_email_reserved("h-nuevo", 1, "c1")[0]
     ctx.repo.replace(guardada, reservada)
     activada = ctx.repo.find_by_user_ref("r1")
-    ctx.repo.replace(activada, activada.with_email_activated("c1"))
+    ctx.repo.replace(activada, activada.with_profile_saved(1, "c1"))
     assert ctx.table.get("EMAIL#h-ana", "EMAIL")["status"] == "RELEASED"  # marcado, no borrado
     assert ctx.repo.find_by_email_hash("h-ana") is None
     elementos = ctx.contar()
@@ -108,7 +108,7 @@ def test_un_correo_liberado_se_marca_y_otro_lo_reutiliza(ctx):
 
 def test_la_baja_conserva_todo_y_libera_los_correos(ctx):
     guardada = alta(ctx, cuenta())
-    ctx.repo.replace(guardada, guardada.with_email_reserved(EmailChange("c1", "h-nuevo", 1)))
+    ctx.repo.replace(guardada, guardada.with_email_reserved("h-nuevo", 1, "c1")[0])
     leida = ctx.repo.find_by_user_ref("r1")
     elementos = ctx.contar()
     ctx.repo.replace(leida, leida.deactivated(AHORA + timedelta(hours=1)))

@@ -24,7 +24,7 @@ class ProfileDeactivated(ProfileError):
 
 
 class ConcurrentUpdate(ProfileError):
-    """Otra petición cambió los datos a la vez. No se ha aplicado nada: se puede repetir."""
+    """Otra petición cambió los datos a la vez. El perfil no ha cambiado: se puede repetir."""
     code = "concurrent_update"
 
 
@@ -38,13 +38,22 @@ class WrongPassword(ProfileError):
 
 
 class IdentityUnavailable(ProfileError):
-    """Identidad no responde. No se ha aplicado nada: se puede repetir más tarde."""
+    """Identidad no responde. El perfil no ha cambiado: se puede repetir más tarde."""
     code = "identity_unavailable"
 
 
 class TooManyEmailChanges(ProfileError):
     """Hay demasiados cambios de correo sin confirmar en Identidad."""
     code = "too_many_email_changes"
+
+
+class TooManyAttempts(ProfileError):
+    """Identidad bloqueó la cuenta por demasiados intentos con contraseña errónea."""
+    code = "too_many_attempts"
+
+    def __init__(self, message: str, retry_after: int) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after  # segundos
 
 
 class RecentLoginRequired(ProfileError):

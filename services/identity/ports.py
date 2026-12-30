@@ -60,5 +60,5 @@ class TokenService(Protocol):
         ...
 
     def verify_service(self, token: str) -> None:
-        """Comprueba que la petición viene de Perfiles, o lanza InvalidToken."""
+        """Comprueba que la petición viene de Perfiles, o lanza InvalidServiceToken."""
         ...

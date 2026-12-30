@@ -155,16 +155,13 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Health Health Get",
-                  "type": "object"
-                }
+                "schema": {}
               }
             },
             "description": "Successful Response"
+          },
+          "503": {
+            "description": "El consumidor de eventos no funciona"
           }
         },
         "summary": "Health"

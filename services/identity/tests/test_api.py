@@ -5,6 +5,7 @@ import threading
 import time
 import uuid
 from datetime import timedelta
+from types import SimpleNamespace
 
 import boto3
 import jwt
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 from moto import mock_aws
 
 from services.identity import main
+from services.identity.api import create_app
 from services.identity.domain.errors import ConcurrentUpdate
 from services.identity.domain.service import IdentityService
 from services.identity.main import build_app
@@ -53,8 +55,8 @@ def _entrar(client):
 
 def _reservar(client, token, service_token, **cambios):
     cuerpo = {"email": "nuevo@example.com", "current_password": CREDENCIALES["password"], "profile_version": 3}
-    return client.put(f"/auth/email-changes/{uuid.uuid4()}", json=cuerpo | cambios,
-                      headers={"Authorization": f"Bearer {token}", "X-Service-Token": service_token})
+    return client.post("/auth/email-changes", json=cuerpo | cambios,
+                       headers={"Authorization": f"Bearer {token}", "X-Service-Token": service_token})
 
 
 def test_reservar_un_correo(client, ctx, service_token):
@@ -63,18 +65,33 @@ def test_reservar_un_correo(client, ctx, service_token):
     assert _reservar(client, token, service_token(), current_password="otra").status_code == 403
     for version in (-1, 10**60):
         assert _reservar(client, token, service_token(), profile_version=version).status_code == 422
-    assert _reservar(client, token, service_token()).status_code == 204
+    respuesta = _reservar(client, token, service_token())
+    assert respuesta.status_code == 200
     [cambio] = ctx.accounts.find_by_user_ref(ctx.bus.published[0][1].data["user_ref"]).email_changes
-    assert cambio.profile_version == 3
+    assert (cambio.profile_version, cambio.change_id) == (3, respuesta.json()["change_id"])
+    assert _reservar(client, token, service_token()).json() == respuesta.json()  # repetirla no suma otra
+
+
+def test_la_reserva_cuenta_en_el_limite_de_intentos(client, service_token):
+    token = _entrar(client)
+    for _ in range(6):
+        respuesta = _reservar(client, token, service_token(), current_password="otra-clave-mala")
+    assert (respuesta.status_code, respuesta.json()["code"]) == (429, "too_many_attempts")
+    assert respuesta.headers["Retry-After"] == str(15 * 60)
 
 
 def test_solo_perfiles_puede_reservar(client, ctx, service_token):
     token = _entrar(client)
     caducado = service_token(exp=ctx.clock.now() - timedelta(seconds=1))
-    for malo in ("", token, service_token(key="x" * 32), service_token(iss="otro"), service_token(type="access"),
-                 caducado):
+    ahora = ctx.clock.now()
+    for malo in ("", token, service_token(key=ctx.jwt_key), service_token(key="x" * 32), service_token(iss="otro"),
+                 service_token(type="access"), caducado,
+                 service_token(iat=None), service_token(iat="ayer"),  # sin `iat` no se sabe cuánto vive
+                 service_token(exp=ahora + timedelta(days=365)),  # vive más de 60 s
+                 service_token(iat=ahora + timedelta(minutes=1), exp=ahora + timedelta(minutes=2))):  # futuro
         respuesta = _reservar(client, token, malo)
-        assert (respuesta.status_code, respuesta.json()["code"]) == (401, "invalid_token")
+        assert (respuesta.status_code, respuesta.json()["code"]) == (401, "invalid_service_token")
+    assert _reservar(client, token, service_token(iat=ahora + timedelta(seconds=3))).status_code == 200
     # Y el token de servicio no sirve para actuar como usuario.
     assert _reservar(client, service_token(), service_token()).status_code == 401
 
@@ -152,7 +169,7 @@ def test_correlation_id_invalido_se_sustituye(client):
 
 
 def test_arranque_en_memoria():
-    env = {"BACKEND": "memory", "JWT_SIGNING_KEY": "k" * 32}
+    env = {"BACKEND": "memory", "JWT_SIGNING_KEY": "k" * 32, "SERVICE_TOKEN_KEY": "s" * 32}
     app = TestClient(build_app(env))
     assert app.get("/health").json() == {"status": "ok"}
     assert app.post("/auth/register", json=CREDENCIALES).status_code == 201
@@ -169,8 +186,11 @@ def test_arranque_en_memoria():
 def test_arranque_mal_configurado():
     with pytest.raises(ConfigError):
         build_app({})  # sin BACKEND no arranca: en memoria se perderían las cuentas
-    aws = {"BACKEND": "aws", "JWT_SIGNING_KEY": "j" * 32, "PSEUDONYM_KEY": "p" * 32}
-    for nombre, malo in (("JWT_SIGNING_KEY", None), ("PSEUDONYM_KEY", None),
+    aws = {"BACKEND": "aws", "JWT_SIGNING_KEY": "j" * 32, "PSEUDONYM_KEY": "p" * 32, "SERVICE_TOKEN_KEY": "s" * 32}
+    for nombre, malo in (("JWT_SIGNING_KEY", None), ("PSEUDONYM_KEY", None), ("SERVICE_TOKEN_KEY", None),
+                         ("SERVICE_TOKEN_KEY", "j" * 32),
+                         ("SERVICE_TOKEN_KEY", "token-de-servicio-solo-para-desarrollo-local-no-usar-en-aws"),
+                         ("ACCESS_TOKEN_TTL_SECONDS", "0"),
                          ("JWT_SIGNING_KEY", "clave-solo-para-desarrollo-local-no-usar-en-aws"),
                          ("PSEUDONYM_KEY", "seudonimos-solo-para-desarrollo-local-no-usar-en-aws"),
                          ("PSEUDONYM_KEY", "corta")):
@@ -184,7 +204,7 @@ def test_arranque_en_aws(monkeypatch):
     for variable in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
         monkeypatch.setenv(variable, "test")
     env = {"BACKEND": "aws", "AWS_REGION": "us-east-1", "RESOURCE_PREFIX": "um-t-",
-           "JWT_SIGNING_KEY": "j" * 32, "PSEUDONYM_KEY": "p" * 32}
+           "JWT_SIGNING_KEY": "j" * 32, "PSEUDONYM_KEY": "p" * 32, "SERVICE_TOKEN_KEY": "s" * 32}
     with mock_aws():
         dynamodb = boto3.client("dynamodb", region_name="us-east-1")
         crear_tabla(dynamodb, "um-t-identity")
@@ -247,3 +267,12 @@ def test_cerrar_todas_las_sesiones(client, ctx):
 def _entrar_con_tokens(client):
     client.post("/auth/register", json=CREDENCIALES)
     return client.post("/auth/login", json=CREDENCIALES).json()
+
+
+def test_health_avisa_si_el_consumidor_no_funciona(ctx):
+
+    worker = SimpleNamespace(healthy=True)
+    app = TestClient(create_app(ctx.service, ctx.tokens, worker))  # sin `with`: el ciclo de vida no arranca el worker
+    assert (app.get("/health").status_code, app.get("/health").json()) == (200, {"status": "ok"})
+    worker.healthy = False
+    assert (app.get("/health").status_code, app.get("/health").json()) == (503, {"status": "degraded"})

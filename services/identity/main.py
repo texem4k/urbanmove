@@ -23,7 +23,7 @@ from services.identity.api import create_app
 from services.identity.consumer import handler
 from services.identity.domain.service import IdentityService
 from urbanmove_shared.adapters.factory import build_clock, build_consumer, build_transactional_table
-from urbanmove_shared.config import Settings, env_int, env_secret, env_str
+from urbanmove_shared.config import ConfigError, Settings, env_int, env_secret, env_str
 from urbanmove_shared.consumer_loop import ConsumerWorker
 from urbanmove_shared.logging import configure_logging, get_logger
 
@@ -39,14 +39,19 @@ def build_app(env: Mapping[str, str] | None = None) -> FastAPI:
     settings = Settings.from_env({"SERVICE_NAME": SERVICE, **env})
     configure_logging(settings)
     # Toda la configuración se valida antes de crear ningún adaptador: así falla al momento.
-    jwt_key, pseudonym_key = (_secreto(env, nombre, settings) for nombre in ("JWT_SIGNING_KEY", "PSEUDONYM_KEY"))
+    jwt_key, pseudonym_key, service_key = (_secreto(env, nombre, settings)
+                                           for nombre in ("JWT_SIGNING_KEY", "PSEUDONYM_KEY", "SERVICE_TOKEN_KEY"))
     clock = build_clock(settings)
-    tokens = JwtTokenService(
-        key=jwt_key,
-        clock=clock,
-        access_ttl=timedelta(seconds=env_int(env, "ACCESS_TOKEN_TTL_SECONDS", 15 * 60)),
-        refresh_ttl=timedelta(seconds=env_int(env, "REFRESH_TOKEN_TTL_SECONDS", 7 * 24 * 3600)),
-    )
+    try:
+        tokens = JwtTokenService(
+            key=jwt_key,
+            clock=clock,
+            access_ttl=timedelta(seconds=env_int(env, "ACCESS_TOKEN_TTL_SECONDS", 15 * 60)),
+            refresh_ttl=timedelta(seconds=env_int(env, "REFRESH_TOKEN_TTL_SECONDS", 7 * 24 * 3600)),
+            service_key=service_key,
+        )
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from None
     accounts = TableAccountRepository(build_transactional_table(settings, f"{settings.resource_prefix}{SERVICE}"))
     service = IdentityService(accounts, tokens, clock, pseudonym_key=pseudonym_key)
     worker = ConsumerWorker(build_consumer(settings, SERVICE), handler(service), nombre=f"{SERVICE}-events")
@@ -61,7 +66,8 @@ def _secreto(env: Mapping[str, str], nombre: str, settings: Settings) -> str:
     """
     valor = env_secret(env, nombre, settings.backend)
     if valor is None:
-        # Con JWT_SIGNING_KEY aleatoria, los demás servicios no aceptarán los tokens de esta Identidad.
+        # Con JWT_SIGNING_KEY aleatoria, los demás servicios no aceptarán los tokens de esta Identidad,
+        # y con SERVICE_TOKEN_KEY aleatoria, Perfiles no podrá reservar correos.
         logger.warning("secreto generado al azar para este arranque", extra={"variable": nombre})
         valor = secrets.token_hex(32)
     return valor

@@ -75,6 +75,20 @@
         "title": "EmailChangeRequest",
         "type": "object"
       },
+      "EmailChangeReserved": {
+        "properties": {
+          "change_id": {
+            "description": "Va en el `email_change_id` del evento `UserProfileUpdated`.",
+            "title": "Change Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "change_id"
+        ],
+        "title": "EmailChangeReserved",
+        "type": "object"
+      },
       "ErrorResponse": {
         "properties": {
           "code": {
@@ -186,21 +200,11 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/auth/email-changes/{change_id}": {
-      "put": {
-        "description": "Solo lo puede llamar Perfiles, antes de guardar un correo nuevo. El login no cambia hasta que\nllega su evento `UserProfileUpdated` con este mismo `email_change_id`.",
-        "operationId": "reserve_email_auth_email_changes__change_id__put",
+    "/auth/email-changes": {
+      "post": {
+        "description": "Solo lo puede llamar Perfiles, antes de guardar un correo nuevo. El login no cambia hasta que\nllega un evento `UserProfileUpdated` con el `email_change_id` devuelto. Repetir la petición con el\nmismo correo y la misma `profile_version` devuelve el mismo id.",
+        "operationId": "reserve_email_auth_email_changes_post",
         "parameters": [
-          {
-            "in": "path",
-            "name": "change_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Change Id",
-              "type": "string"
-            }
-          },
           {
             "in": "header",
             "name": "x-service-token",
@@ -223,7 +227,14 @@
           "required": true
         },
         "responses": {
-          "204": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailChangeReserved"
+                }
+              }
+            },
             "description": "Successful Response"
           },
           "401": {
@@ -496,16 +507,13 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Health Health Get",
-                  "type": "object"
-                }
+                "schema": {}
               }
             },
             "description": "Successful Response"
+          },
+          "503": {
+            "description": "El consumidor de eventos no funciona"
           }
         },
         "summary": "Health"

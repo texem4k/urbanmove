@@ -11,7 +11,7 @@ Si algo de aquí no encaja con cómo está montado el resto, se cambia: avisad a
 | Tabla DynamoDB | `<p>identity` | `<p>profiles` |
 | Cola SQS (y su DLQ) | `<p>identity` (`<p>identity-dlq`) | `<p>profiles` (`<p>profiles-dlq`) |
 | Suscripción al tema `domain` | `UserProfileUpdated`, `UserDeactivated` | `UserRegistered` |
-| Secretos (SSM) | `JWT_SIGNING_KEY`, `PSEUDONYM_KEY` | `JWT_SIGNING_KEY` |
+| Secretos (SSM) | `JWT_SIGNING_KEY`, `PSEUDONYM_KEY`, `SERVICE_TOKEN_KEY` | `JWT_SIGNING_KEY`, `SERVICE_TOKEN_KEY` |
 | Imagen | `services/identity/Dockerfile` | `services/profiles/Dockerfile` |
 | Puerto, salud | 8000, `GET /health` | 8000, `GET /health` |
 
@@ -43,14 +43,18 @@ filter_criteria {
 
 ## Colas y suscripciones
 
-Una cola estándar por servicio, suscrita al tema SNS `domain` con una **política de filtro** sobre el atributo `event_type`, que el publicador de `shared` pone en cada mensaje:
+Una cola estándar por servicio, suscrita al tema SNS `domain` con una **política de filtro sobre el cuerpo del mensaje** (`filter_policy_scope = "MessageBody"`). El cuerpo es el sobre del evento, que lleva `event_type` y `source` en el primer nivel. Los atributos del mensaje no sirven para esto: el publicador de `shared` solo pone `event_type`.
 
 ```hcl
-# Identidad
-filter_policy = jsonencode({ event_type = ["UserProfileUpdated", "UserDeactivated"] })
-# Perfiles
-filter_policy = jsonencode({ event_type = ["UserRegistered"] })
+# Identidad: solo eventos de Perfiles
+filter_policy_scope = "MessageBody"
+filter_policy       = jsonencode({ event_type = ["UserProfileUpdated", "UserDeactivated"], source = ["profiles"] })
+# Perfiles: solo eventos de Identidad
+filter_policy_scope = "MessageBody"
+filter_policy       = jsonencode({ event_type = ["UserRegistered"], source = ["identity"] })
 ```
+
+El código también comprueba `source` y descarta, con un aviso en el log, lo que venga de otro servicio. El filtro evita que esos mensajes lleguen a la cola.
 
 - **Entrega:** `raw_message_delivery` puede ser `true` o `false`: el consumidor de `shared` entiende los dos formatos.
 - **Política de la cola:** debe permitir `sqs:SendMessage` al tema `domain` (condición `aws:SourceArn`).
@@ -64,14 +68,15 @@ filter_policy = jsonencode({ event_type = ["UserRegistered"] })
 
 El código solo lee variables de entorno. En AWS llegan así:
 
-1. **GitHub Secrets** del repositorio: `JWT_SIGNING_KEY` y `PSEUDONYM_KEY`.
-2. **Workflow de despliegue:** los pasa a Terraform como variables de entorno `TF_VAR_jwt_signing_key` y `TF_VAR_pseudonym_key`.
+1. **GitHub Secrets** del repositorio: `JWT_SIGNING_KEY`, `PSEUDONYM_KEY` y `SERVICE_TOKEN_KEY`.
+2. **Workflow de despliegue:** los pasa a Terraform como variables de entorno `TF_VAR_jwt_signing_key`, `TF_VAR_pseudonym_key` y `TF_VAR_service_token_key`.
 3. **Terraform:** variables con `sensitive = true`, que guarda en `aws_ssm_parameter` de tipo `SecureString`.
 4. **ECS:** la definición de la tarea los inyecta con `secrets = [{ name = "JWT_SIGNING_KEY", valueFrom = <ARN del parámetro> }]`. El rol de ejecución necesita `ssm:GetParameters` sobre ellos.
 
 | Secreto | Lo usan | Formato | OJO |
 | :--- | :--- | :--- | :--- |
 | `JWT_SIGNING_KEY` | Identidad, Perfiles y todo servicio que valide tokens | Al menos 32 bytes | La misma en todos. Cambiarla cierra todas las sesiones, pero no pierde datos |
+| `SERVICE_TOKEN_KEY` | **Solo** Identidad y Perfiles | Al menos 32 bytes, distinta de `JWT_SIGNING_KEY` | Con ella Perfiles se identifica al reservar correos. No se la deis a ningún otro servicio: quien la tenga puede pedir reservas en nombre de Perfiles. Cambiarla no pierde datos, pero hay que cambiarla en los dos a la vez |
 | `PSEUDONYM_KEY` | Solo Identidad | Al menos 32 bytes | **No se puede cambiar nunca** cuando ya hay cuentas: con otra clave nadie podría entrar y los `user_ref` dejarían de corresponder a sus usuarios. Si se pierde, igual. Guardad una copia fuera de AWS |
 
 Para generarlos: `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
@@ -95,21 +100,22 @@ Con `BACKEND=aws`, el servicio no arranca si falta un secreto, si es corto o si 
 
 En AWS Academy se usa `LabRole`, que ya los tiene. Fuera de Academy, el rol de la tarea necesita:
 
-- **DynamoDB, sobre su tabla:** `dynamodb:GetItem` y `dynamodb:TransactWriteItems`.
+- **DynamoDB, sobre su tabla:** `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` y `dynamodb:ConditionCheckItem`. Todas las escrituras van en `TransactWriteItems`, pero IAM no tiene una acción con ese nombre: comprueba por separado cada operación de dentro de la transacción.
 - **SQS, sobre su cola:** `sqs:GetQueueUrl`, `sqs:ReceiveMessage` y `sqs:DeleteMessage`.
 - **Nada de SNS:** los eventos salen por el outbox y `outbox-relay`, no desde el servicio.
 
 ## ECS y balanceador
 
 - **Imágenes:** se construyen desde la raíz del repo, en formato docker (`docker build -f services/<svc>/Dockerfile .`). Se suben a ECR. Corren sin root (uid 10001).
-- **Comprobación de salud:** ECS no lee el `HEALTHCHECK` del Dockerfile, así que hay que ponerlo en la definición de la tarea: `["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]`. El *target group* también usa `/health`.
+- **Comprobación de salud:** ECS no lee el `HEALTHCHECK` del Dockerfile, así que hay que ponerlo en la definición de la tarea: `["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]`. El *target group* también usa `/health`. `/health` responde **503** si el consumidor de eventos murió o lleva unos 25 s sin poder leer la cola: así ECS reemplaza la tarea en vez de dejarla atendiendo peticiones sin procesar eventos.
 - **Tamaño:**
   - **Identidad:** cada login calcula Argon2id (~100 ms de una CPU y 7 MiB). Con 40 a la vez, unos 300 MiB en total: **512 MB** de memoria bastan. La CPU es lo que limita: con 0,25 vCPU caben unos 2 logins por segundo. Si hace falta más, mejor más copias que tareas más grandes (Fargate exige al menos 1 GB con 0,5 vCPU). Escalar por CPU.
   - **Perfiles:** basta con 0,25 vCPU y 512 MB.
-- **Parada:** el servicio termina en menos de 20 s. Basta con el `stopTimeout` por defecto (30 s).
+- **`initProcessEnabled = true`** en `linuxParameters` del contenedor: el proceso de Python es el PID 1 y, mientras arranca (unos 3 s), ignora SIGTERM. Con un init delante, una parada durante el arranque no espera los 30 s.
+- **Parada:** el servicio termina en menos de 30 s: hasta 20 para cerrar las conexiones y hasta 8 para parar el consumidor. Basta con el `stopTimeout` por defecto (30 s); no hay que bajarlo.
 - **Balanceador:** `idle_timeout` de 60 s (el de AWS por defecto). El servicio mantiene las conexiones 75 s, más que el balanceador, a propósito.
 - **Copias:** se pueden lanzar varias de cada servicio. El estado está en DynamoDB, y la cola reparte los eventos entre ellas.
 
 ## CI
 
-`.github/workflows/ci.yml` solo pasa los tests y comprueba los contratos de `contracts/openapi/`. No toca AWS ni secretos, y no hace falta configurar nada para que funcione. El workflow de despliegue puede ser otro archivo y reutilizar sus pasos de instalación.
+`.github/workflows/ci.yml` pasa los tests (un job por batería, cada uno con su propio entorno), comprueba los contratos de `contracts/openapi/` y construye las imágenes de Identidad y Perfiles para comprobar que la app arranca dentro. No toca AWS ni secretos, y no hace falta configurar nada para que funcione. El workflow de despliegue puede ser otro archivo y reutilizar el `docker build` del job `imagenes`.

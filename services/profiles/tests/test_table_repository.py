@@ -51,7 +51,7 @@ def test_crear_editar_y_leer(ctx):
     vacio = ctx.repo.find("ana")
     assert vacio == Profile("ana", AHORA, AHORA, version=1) and ctx.contar() == 1  # sin evento, sin outbox
 
-    ctx.repo.save(vacio.with_personal(DATOS, AHORA + timedelta(hours=1)), evento())
+    ctx.repo.save(vacio.with_personal(DATOS, AHORA + timedelta(hours=1), None), evento())
     leido = ctx.repo.find("ana")
     assert leido.personal == DATOS and leido.version == 2 and type(leido.version) is int
     assert json.loads(ctx.table.get("PROFILE#ana", "PROFILE")["personal"])["full_name"] == "José Pérez"
@@ -61,7 +61,7 @@ def test_crear_editar_y_leer(ctx):
 def test_vaciar_un_campo(ctx):
     ctx.repo.save(Profile("ana", AHORA, AHORA, personal=DATOS))
     leido = ctx.repo.find("ana")
-    ctx.repo.save(leido.with_personal(replace(DATOS, phone=None), AHORA), evento())
+    ctx.repo.save(leido.with_personal(replace(DATOS, phone=None), AHORA, None), evento())
     assert ctx.repo.find("ana").personal.phone is None
 
 
@@ -70,9 +70,9 @@ def test_conflictos(ctx):
     with pytest.raises(ConcurrentUpdate):  # ya existe
         ctx.repo.save(Profile("ana", AHORA, AHORA), evento())
     leido = ctx.repo.find("ana")
-    ctx.repo.save(leido.with_personal(DATOS, AHORA), evento())
+    ctx.repo.save(leido.with_personal(DATOS, AHORA, None), evento())
     with pytest.raises(ConcurrentUpdate):  # versión vieja
-        ctx.repo.save(leido.with_personal(replace(DATOS, phone=None), AHORA), evento())
+        ctx.repo.save(leido.with_personal(replace(DATOS, phone=None), AHORA, None), evento())
     assert ctx.repo.find("ana").personal == DATOS and ctx.contar() == 2
 
 
@@ -102,7 +102,7 @@ def test_la_baja_reintenta_si_se_cruza_una_edicion(ctx, monkeypatch):
         leido = find(user_ref)
         if not cruces:  # otra petición edita justo después de esta lectura
             cruces.append(1)
-            ctx.repo.save(leido.with_personal(replace(DATOS, phone=None), AHORA), evento())
+            ctx.repo.save(leido.with_personal(replace(DATOS, phone=None), AHORA, None), evento())
         return leido
 
     monkeypatch.setattr(ctx.repo, "find", find_con_edicion_cruzada)

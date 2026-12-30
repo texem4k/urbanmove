@@ -17,15 +17,17 @@ CLAVE_JWT = "j" * 32
 
 
 class FakeLoginEmail:
-    """Identidad de mentira: anota las llamadas y falla si se le pide."""
+    """Identidad de mentira: anota las llamadas, devuelve ids `cambio-<n>` y falla si se le pide."""
 
     def __init__(self):
         self.calls, self.error = [], None
 
-    def reserve(self, actor, change_id, email, current_password, profile_version):
+    def reserve(self, actor, email, current_password, profile_version):
+        change_id = f"cambio-{len(self.calls)}"
         self.calls.append((change_id, email, current_password, profile_version))
         if self.error:
             raise self.error
+        return change_id
 
 
 @pytest.fixture

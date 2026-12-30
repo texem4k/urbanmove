@@ -24,7 +24,8 @@ class Session:
 class EmailChange:
     """Correo reservado para la cuenta, que aún no sirve para entrar.
 
-    Se activa cuando llega el evento que confirma que Perfiles lo guardó.
+    Se activa cuando llega un evento de Perfiles que lo da como vigente. Se descarta en cuanto Identidad
+    sabe que se guardó esa versión del perfil, o una posterior, sin él: ya no puede confirmarse.
     """
     change_id: str
     email_hash: str = field(repr=False)
@@ -45,7 +46,7 @@ class Account:
     password_hash: str = field(repr=False)
     active: bool = True
     email_changes: tuple[EmailChange, ...] = ()
-    confirmed_profile_version: int = -1  # la del último cambio de correo activado
+    profile_version_seen: int = -1  # la última versión del perfil que Perfiles avisó de haber guardado
     deactivated_at: datetime | None = None
     session_version: int = 0  # subirla cierra todas las sesiones: los refresh tokens llevan la suya
     version: int = 0  # 0 = aún sin guardar; el repositorio la sube en cada escritura
@@ -61,24 +62,29 @@ class Account:
             return frozenset()
         return frozenset({self.email_hash} | {change.email_hash for change in self.email_changes})
 
-    def with_email_reserved(self, change: EmailChange) -> "Account":
-        otros = tuple(otro for otro in self.email_changes if otro.change_id != change.change_id)
-        return replace(self, email_changes=(*otros, change))
-
-    def with_email_activated(self, change_id: str) -> "Account":
-        """Aplica un cambio reservado. Si no está (repetido o superado por otro), no hace nada.
-
-        Perfiles solo puede guardar una vez sobre cada versión. Por eso, al confirmarse un cambio,
-        los hechos sobre esa versión o una anterior ya no pueden confirmarse o han quedado viejos.
-        Así el resultado es el mismo aunque los eventos lleguen desordenados.
-        """
+    def with_email_reserved(self, email_hash: str, profile_version: int,
+                            nuevo_id: str) -> tuple["Account", str]:
+        """Añade la reserva y devuelve su id. Si ya hay una del mismo correo sobre la misma versión,
+        devuelve esa: así un reintento no suma reservas, y dos peticiones iguales comparten el id."""
         for change in self.email_changes:
-            if change.change_id == change_id:
-                vigentes = tuple(otro for otro in self.email_changes
-                                 if otro.profile_version > change.profile_version)
-                return replace(self, email_hash=change.email_hash, email_changes=vigentes,
-                               confirmed_profile_version=change.profile_version)
-        return self
+            if (change.email_hash, change.profile_version) == (email_hash, profile_version):
+                return self, change.change_id
+        change = EmailChange(nuevo_id, email_hash, profile_version)
+        return replace(self, email_changes=(*self.email_changes, change)), nuevo_id
+
+    def with_profile_saved(self, profile_version: int, change_id: str | None) -> "Account":
+        """Perfiles guardó la versión `profile_version` del perfil, con el correo del cambio `change_id`.
+
+        Perfiles solo puede guardar una vez sobre cada versión, así que las reservas sobre esa versión o
+        una anterior ya no pueden confirmarse: se descartan. Si `change_id` sigue reservado, se activa;
+        si no, ya se activó o lo superó otro guardado posterior.
+        Así el resultado es el mismo aunque los eventos lleguen desordenados o repetidos.
+        """
+        email_hash = next((change.email_hash for change in self.email_changes if change.change_id == change_id),
+                          self.email_hash)
+        vigentes = tuple(change for change in self.email_changes if change.profile_version > profile_version)
+        return replace(self, email_hash=email_hash, email_changes=vigentes,
+                       profile_version_seen=max(self.profile_version_seen, profile_version))
 
     def with_sessions_revoked(self) -> "Account":
         return replace(self, session_version=self.session_version + 1)

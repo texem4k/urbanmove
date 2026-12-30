@@ -10,6 +10,8 @@ Dependencias que no estaban en el §1.1 del plan, con su motivo. Ir añadiéndol
 
 ## Versiones fijas en los servicios
 
-Los `requirements.txt` de `services/identity` y `services/profiles` fijan cada versión con `==`: las mismas en la CI, en la imagen y en local. `starlette` y `pydantic` también se fijan, aunque las instala `fastapi`: son las que dan forma a la API y al contrato de `contracts/openapi/`, y sin fijarlas pip instalaba otras distintas en cada máquina.
+Los `requirements.txt` de `services/identity` y `services/profiles` fijan cada dependencia directa con `==`. `starlette` y `pydantic` también se fijan, aunque las instala `fastapi`: son las que dan forma a la API y al contrato de `contracts/openapi/`.
 
-Para subir una versión: cambiarla en el `requirements.txt`, ejecutar `make test` y `python tools/ci/export_openapi.py --check`, y regenerar el contrato si cambia.
+Al lado, `requirements.lock` fija **todas**, también las indirectas y `setuptools`, con la versión que resuelve pip dentro de la imagen base. La imagen y la CI instalan solo del lock (`pip install --no-deps`), así que dos builds del mismo commit dan lo mismo. La imagen base también va fijada por digest en los Dockerfile.
+
+Para subir una versión: cambiarla en el `requirements.txt`, regenerar los locks con `tools/ci/lock.sh identity profiles`, ejecutar `make test` y `python tools/ci/export_openapi.py --check`, y regenerar el contrato si cambia. Para cambiar la imagen base: el digest en los dos Dockerfile y, después, los locks.

@@ -57,5 +57,10 @@ class InvalidToken(IdentityError):
     code = "invalid_token"
 
 
+class InvalidServiceToken(IdentityError):
+    """El token con el que Perfiles se identifica no vale: es un fallo de configuración, no del usuario."""
+    code = "invalid_service_token"
+
+
 class AccountNotFound(IdentityError):
     code = "account_not_found"

@@ -77,6 +77,7 @@ def profile_item(profile: Profile, version: int) -> dict[str, Any]:
         "PK": pk, "SK": sk, "user_ref": profile.user_ref, "status": ACTIVE if profile.active else DEACTIVATED,
         "personal": json.dumps(asdict(profile.personal) if profile.personal else None, ensure_ascii=False),
         "created_at": profile.created_at.isoformat(), "updated_at": profile.updated_at.isoformat(),
+        "email_change_id": profile.email_change_id or "",  # "" en vez de nulo: la tabla no guarda nulos
         "version": version,
     }
     if profile.deactivated_at is not None:  # no se añade antes de la baja: la tabla no guarda nulos
@@ -91,5 +92,5 @@ def to_profile(item: dict[str, Any]) -> Profile:
         updated_at=datetime.fromisoformat(item["updated_at"]),
         personal=PersonalData(**personal) if personal else None, active=item["status"] == ACTIVE,
         deactivated_at=datetime.fromisoformat(item["deactivated_at"]) if "deactivated_at" in item else None,
-        version=item["version"],
+        email_change_id=item["email_change_id"] or None, version=item["version"],
     )

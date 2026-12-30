@@ -131,7 +131,7 @@ def account_item(account: Account, version: int) -> dict[str, Any]:
         "user_id": account.user_id, "email_hash": account.email_hash, "password_hash": account.password_hash,
         "email_changes": json.dumps([{"change_id": c.change_id, "email_hash": c.email_hash,
                                       "profile_version": c.profile_version} for c in account.email_changes]),
-        "confirmed_profile_version": account.confirmed_profile_version,
+        "profile_version_seen": account.profile_version_seen,
         "session_version": account.session_version, "version": version,
     }
     if account.deactivated_at is not None:  # no se añade antes de la baja: la tabla no guarda nulos
@@ -145,7 +145,7 @@ def to_account(item: dict[str, Any]) -> Account:
         user_id=item["user_id"], email_hash=item["email_hash"], password_hash=item["password_hash"],
         active=item["status"] == ACTIVE,
         email_changes=tuple(EmailChange(**c) for c in json.loads(item["email_changes"])),
-        confirmed_profile_version=item["confirmed_profile_version"],
+        profile_version_seen=item["profile_version_seen"],
         deactivated_at=datetime.fromisoformat(item["deactivated_at"]) if "deactivated_at" in item else None,
         session_version=item["session_version"], version=item["version"],
     )

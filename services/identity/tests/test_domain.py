@@ -1,5 +1,4 @@
 """Tests de los casos de uso, sin HTTP."""
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import timedelta
@@ -119,9 +118,12 @@ def test_refresh_rechaza_tokens_ajenos(ctx):
 
 
 def _cambio(ctx, token, email, password=PASSWORD, version=1):
-    change_id = str(uuid.uuid4())
-    ctx.service.reserve_email(token, change_id, email, password, version)
-    return change_id
+    return ctx.service.reserve_email(token, email, password, version)
+
+
+def _guardado(ctx, account, version, change_id=None):
+    """Lo que hace el evento `UserProfileUpdated` de Perfiles."""
+    ctx.service.apply_profile_saved(account.user_ref, version, change_id)
 
 
 def _puede_entrar(ctx, email):
@@ -139,8 +141,8 @@ def test_el_correo_reservado_no_cambia_el_login_hasta_activarse(ctx):
     with pytest.raises(EmailAlreadyRegistered):
         ctx.service.register("nuevo@example.com", PASSWORD)
 
-    ctx.service.activate_email(account.user_ref, change_id)
-    ctx.service.activate_email(account.user_ref, change_id)  # el evento puede repetirse
+    _guardado(ctx, account, 1, change_id)
+    _guardado(ctx, account, 1, change_id)  # el evento puede repetirse
     assert _puede_entrar(ctx, "nuevo@example.com") and not _puede_entrar(ctx, EMAIL)
     assert ctx.service.register(EMAIL, PASSWORD).user_ref != account.user_ref  # el anterior queda libre
 
@@ -150,42 +152,74 @@ def test_gana_el_ultimo_cambio_aunque_los_eventos_lleguen_desordenados(ctx, orde
     account = ctx.service.register(EMAIL, PASSWORD)
     token = ctx.service.login(EMAIL, PASSWORD).access_token
     # Cambia de correo y vuelve al original antes de que se procese el primer evento.
-    cambios = [_cambio(ctx, token, "nuevo@example.com", version=1), _cambio(ctx, token, EMAIL, None, version=2)]
+    cambios = [(1, _cambio(ctx, token, "nuevo@example.com", version=1)), (2, _cambio(ctx, token, EMAIL, None, 2))]
     for i in orden:
-        ctx.service.activate_email(account.user_ref, cambios[i])
+        _guardado(ctx, account, *cambios[i])
     assert _puede_entrar(ctx, EMAIL) and not _puede_entrar(ctx, "nuevo@example.com")
     ctx.service.register("nuevo@example.com", PASSWORD)
+
+
+def test_un_evento_sin_cambio_de_correo_que_se_adelanta_no_pierde_el_correo(ctx):
+    account = ctx.service.register(EMAIL, PASSWORD)
+    token = ctx.service.login(EMAIL, PASSWORD).access_token
+    change_id = _cambio(ctx, token, "nuevo@example.com", version=1)
+    # Versión 2: solo cambia el nombre, pero su evento dice qué correo está vigente. Llega antes que el de la 1.
+    _guardado(ctx, account, 2, change_id)
+    _guardado(ctx, account, 1, change_id)
+    assert _puede_entrar(ctx, "nuevo@example.com") and not _puede_entrar(ctx, EMAIL)
 
 
 def test_una_reserva_repetida_con_retraso_no_revierte_el_login(ctx):
     account = ctx.service.register(EMAIL, PASSWORD)
     token = ctx.service.login(EMAIL, PASSWORD).access_token
     primero = _cambio(ctx, token, "segundo@example.com", version=1)
-    ctx.service.activate_email(account.user_ref, primero)
-    ctx.service.activate_email(account.user_ref, _cambio(ctx, token, "tercero@example.com", version=2))
+    _guardado(ctx, account, 1, primero)
+    _guardado(ctx, account, 2, _cambio(ctx, token, "tercero@example.com", version=2))
 
     with pytest.raises(ConcurrentUpdate):
-        ctx.service.reserve_email(token, primero, "segundo@example.com", PASSWORD, 1)
-    ctx.service.activate_email(account.user_ref, primero)
+        _cambio(ctx, token, "segundo@example.com", version=1)
+    _guardado(ctx, account, 1, primero)
     assert _puede_entrar(ctx, "tercero@example.com") and not _puede_entrar(ctx, "segundo@example.com")
+
+
+def test_repetir_la_reserva_devuelve_el_mismo_id(ctx):
+    account = ctx.service.register(EMAIL, PASSWORD)
+    token = ctx.service.login(EMAIL, PASSWORD).access_token
+    primero = _cambio(ctx, token, "nuevo@example.com")
+    assert _cambio(ctx, token, " NUEVO@example.com") == primero
+    assert _cambio(ctx, token, "nuevo@example.com", version=2) != primero  # otra versión, otro cambio
+    assert len(ctx.accounts.find_by_user_ref(account.user_ref).email_changes) == 2
 
 
 def test_maximo_de_reservas_sin_confirmar(ctx):
     account = ctx.service.register(EMAIL, PASSWORD)
     token = ctx.service.login(EMAIL, PASSWORD).access_token
-    cambios = [_cambio(ctx, token, f"nuevo{i}@example.com") for i in range(10)]
+    for i in range(service.EMAIL_CHANGES_MAX):
+        _cambio(ctx, token, f"nuevo{i}@example.com")
     with pytest.raises(TooManyEmailChanges):
         _cambio(ctx, token, "otro@example.com")
-    ctx.service.activate_email(account.user_ref, cambios[0])
+    _guardado(ctx, account, 1)  # se guarda otro campo: ninguna de las reservas puede confirmarse ya
+    assert ctx.accounts.find_by_user_ref(account.user_ref).email_changes == ()
+    ctx.service.register("nuevo0@example.com", PASSWORD)
     _cambio(ctx, token, "otro@example.com", version=2)
 
 
-def test_una_reserva_abandonada_se_libera_con_el_siguiente_cambio(ctx):
+def test_una_reserva_que_no_se_guarda_se_libera_con_el_siguiente_guardado(ctx):
     account = ctx.service.register(EMAIL, PASSWORD)
     token = ctx.service.login(EMAIL, PASSWORD).access_token
-    _cambio(ctx, token, "abandonado@example.com")
-    ctx.service.activate_email(account.user_ref, _cambio(ctx, token, "nuevo@example.com"))
+    _cambio(ctx, token, "abandonado@example.com", version=1)  # Perfiles no llega a guardarla
+    _guardado(ctx, account, 1)  # otra edición, que solo cambia el nombre, ganó esa versión
+    assert _puede_entrar(ctx, EMAIL)
     ctx.service.register("abandonado@example.com", PASSWORD)
+
+
+def test_las_reservas_posteriores_al_guardado_siguen_vivas(ctx):
+    account = ctx.service.register(EMAIL, PASSWORD)
+    token = ctx.service.login(EMAIL, PASSWORD).access_token
+    pendiente = _cambio(ctx, token, "nuevo@example.com", version=3)
+    _guardado(ctx, account, 2)  # un guardado anterior, que llega tarde
+    _guardado(ctx, account, 3, pendiente)
+    assert _puede_entrar(ctx, "nuevo@example.com")
 
 
 def test_reserva_rechazada(ctx):
@@ -221,7 +255,7 @@ def test_la_baja_libera_tambien_el_correo_reservado(ctx):
     ctx.service.deactivate(account.user_ref)
     ctx.service.register("nuevo@example.com", "la-clave-de-otro")
 
-    ctx.service.activate_email(account.user_ref, change_id)  # llega tarde
+    _guardado(ctx, account, 1, change_id)  # llega tarde
     assert not _puede_entrar(ctx, "nuevo@example.com")
     ctx.service.login("nuevo@example.com", "la-clave-de-otro")
     with pytest.raises(InvalidToken):
@@ -291,9 +325,34 @@ def test_normalizar_dos_veces_da_lo_mismo(email):
     assert service._correo_valido(una) == una
 
 
-def test_clave_de_firma_corta(ctx):
+@pytest.mark.parametrize("clave, servicio, access, refresh", [
+    ("corta", "s" * 32, timedelta(minutes=1), timedelta(days=1)),
+    ("j" * 32, "corta", timedelta(minutes=1), timedelta(days=1)),
+    ("j" * 32, "j" * 32, timedelta(minutes=1), timedelta(days=1)),  # la de servicio debe ser otra
+    ("j" * 32, "s" * 32, timedelta(0), timedelta(days=1)),
+    ("j" * 32, "s" * 32, timedelta(minutes=-1), timedelta(days=1)),
+    ("j" * 32, "s" * 32, timedelta(days=2), timedelta(days=1)),
+])
+def test_configuracion_de_tokens_invalida(ctx, clave, servicio, access, refresh):
     with pytest.raises(ValueError):
-        JwtTokenService("corta", ctx.clock, timedelta(minutes=1), timedelta(days=1))
+        JwtTokenService(clave, ctx.clock, access, refresh, servicio)
+
+
+@pytest.mark.parametrize("quitar, poner", [
+    ("sub", {}), ("auth_time", {}), (None, {"sub": ""}), (None, {"sub": 7}), (None, {"auth_time": "ayer"}),
+    (None, {"auth_time": True}), (None, {"exp": "mañana"}),
+])
+def test_un_token_bien_firmado_pero_incompleto_se_rechaza(ctx, quitar, poner):
+    ctx.service.register(EMAIL, PASSWORD)
+    tokens = ctx.service.login(EMAIL, PASSWORD)
+    for token in (tokens.access_token, tokens.refresh_token):
+        claims = jwt.decode(token, ctx.jwt_key, algorithms=["HS256"], options={"verify_signature": False})
+        claims.pop(quitar, None)
+        roto = jwt.encode(claims | poner, ctx.jwt_key, algorithm="HS256")
+        with pytest.raises(InvalidToken):
+            ctx.tokens.verify_access(roto)
+        with pytest.raises(InvalidToken):
+            ctx.tokens.verify_refresh(roto)
 
 
 def test_baja_de_cuenta_desconocida(ctx):
@@ -363,8 +422,40 @@ def test_muchos_intentos_a_la_vez_no_saltan_el_limite(ctx, monkeypatch):
 
     with ThreadPoolExecutor(20) as hilos:
         resultados = list(hilos.map(intento, range(40)))
-    assert len(calculos) <= service.MAX_INTENTOS
-    assert resultados.count(InvalidCredentials) == len(calculos)
+    # Exactamente el límite: ni se pasa, ni se pierde ningún intento permitido.
+    assert len(calculos) == service.MAX_INTENTOS
+    assert resultados.count(InvalidCredentials) == service.MAX_INTENTOS
+    assert resultados.count(TooManyAttempts) == 40 - service.MAX_INTENTOS
+
+
+def test_el_cambio_de_correo_no_sirve_para_probar_contrasenas(ctx, monkeypatch):
+    ctx.service.register(EMAIL, PASSWORD)
+    token = ctx.service.login(EMAIL, PASSWORD).access_token
+    for _ in range(service.MAX_INTENTOS):
+        with pytest.raises(WrongPassword):
+            _cambio(ctx, token, "nuevo@example.com", "otra-clave-mala")
+    calculos, original = [], service.verify_password
+    monkeypatch.setattr(service, "verify_password", lambda *a: calculos.append(1) or original(*a))
+    with pytest.raises(TooManyAttempts):
+        _cambio(ctx, token, "nuevo@example.com")  # ni con la buena
+    with pytest.raises(TooManyAttempts):
+        ctx.service.login(EMAIL, PASSWORD)  # el contador es el mismo que el del login
+    assert calculos == []
+
+
+def test_login_y_cambio_de_correo_comparten_el_contador(ctx):
+    account = ctx.service.register(EMAIL, PASSWORD)
+    token = ctx.service.login(EMAIL, PASSWORD).access_token
+    for _ in range(service.MAX_INTENTOS - 1):
+        with pytest.raises(InvalidCredentials):
+            ctx.service.login(EMAIL, "otra-clave-mala")
+    _cambio(ctx, token, "nuevo@example.com")  # la contraseña correcta pone el contador a cero
+    assert ctx.accounts.find_login_attempts(account.user_ref).failures == 0
+    for _ in range(service.MAX_INTENTOS):
+        with pytest.raises(WrongPassword):
+            _cambio(ctx, token, "otro@example.com", "otra-clave-mala", version=2)
+    with pytest.raises(TooManyAttempts):
+        ctx.service.login(EMAIL, PASSWORD)
 
 
 def test_un_correo_que_no_existe_no_deja_rastro(ctx):

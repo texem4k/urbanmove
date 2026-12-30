@@ -31,13 +31,13 @@ VIEJO, NUEVO, PASSWORD = "ana@example.com", "nuevo@example.com", "una-clave-larg
 def um(monkeypatch):
     monkeypatch.setattr(passwords, "_MEMORIA_KIB", 8)  # Argon2id es costoso a propósito
     monkeypatch.setattr(passwords, "_ITERACIONES", 1)
-    clock, clave = FixedClock(), "j" * 32
+    clock, clave, clave_servicio = FixedClock(), "j" * 32, "s" * 32
     de_identity, de_profiles = InMemoryBus(), InMemoryBus()
-    tokens = JwtTokenService(clave, clock, timedelta(minutes=15), timedelta(days=7))
+    tokens = JwtTokenService(clave, clock, timedelta(minutes=15), timedelta(days=7), clave_servicio)
     identity_service = IdentityService(TableAccountRepository(InMemoryTransactionalTable(publisher=de_identity)), tokens, clock, "p" * 32)
     identity = TestClient(create_identity(identity_service, tokens))
     repo = TableProfileRepository(InMemoryTransactionalTable(publisher=de_profiles))
-    profiles_service = ProfileService(repo, HttpLoginEmail(identity, ServiceTokenSigner(clave, clock)), clock)
+    profiles_service = ProfileService(repo, HttpLoginEmail(identity, ServiceTokenSigner(clave_servicio, clock)), clock)
     profiles = TestClient(create_profiles(profiles_service, JwtTokenVerifier(clave, clock)))
 
     def entrega_eventos():
@@ -63,7 +63,9 @@ def um(monkeypatch):
     assert guardar(VIEJO).status_code == 200  # el del login no pide contraseña
     entrega_eventos()
     return SimpleNamespace(guardar=guardar, estado=estado, entrega_eventos=entrega_eventos, repo=repo, login=login,
-                           baja=lambda: profiles.delete(f"/profiles/{user_ref}", headers=auth))
+                           baja=lambda: profiles.delete(f"/profiles/{user_ref}", headers=auth),
+                           registrar=lambda email: identity.post("/auth/register",
+                                                                 json={"email": email, "password": PASSWORD}))
 
 
 def test_el_cambio_de_correo_llega_al_login(um):
@@ -90,6 +92,18 @@ def test_si_falla_a_mitad_no_cambia_nada(um, monkeypatch):
     assert um.guardar(NUEVO, current_password=PASSWORD).status_code == 200
     um.entrega_eventos()
     assert um.estado() == (NUEVO, False, True)
+
+
+def test_una_reserva_que_no_se_guarda_no_ocupa_el_correo(um, monkeypatch):
+    with monkeypatch.context() as parche:
+        parche.setattr(um.repo, "save", lambda *_: (_ for _ in ()).throw(ConcurrentUpdate("otra edición")))
+        for _ in range(3):  # los reintentos no suman reservas
+            assert um.guardar(NUEVO, current_password=PASSWORD).json()["code"] == "concurrent_update"
+    assert um.registrar(NUEVO).status_code == 409  # de momento, reservado
+    assert um.guardar(VIEJO, full_name="Ana Pérez").status_code == 200  # otra edición gana esa versión
+    um.entrega_eventos()
+    assert um.registrar(NUEVO).status_code == 201
+    assert um.estado()[:2] == (VIEJO, True)
 
 
 @pytest.mark.parametrize("email", [
