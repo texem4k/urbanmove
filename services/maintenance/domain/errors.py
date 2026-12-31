@@ -47,12 +47,12 @@ class AvailabilityUnavailable(MaintenanceError):
 
 
 class TaskChanged(MaintenanceError):
-    """La tarea que se ha verificado ya no es la de la orden: ha pasado a ser una reparación."""
+    """La tarea que se ha verificado no es la de la orden."""
     code = "task_changed"
 
 
 class RepairNotAllowed(MaintenanceError):
-    """La tarea solo pasa a ser una reparación si no lo es ya y la verificación ha fallado."""
+    """Solo se pasa a una reparación si la tarea no lo es ya y la verificación ha fallado."""
     code = "repair_not_allowed"
 
 

@@ -83,21 +83,38 @@ def test_verificacion_invalida(client, auth, cuerpo):
 
 
 def test_recarga_que_acaba_en_reparacion(client, auth):
-    url = "/maintenance/orders/" + client.post("/maintenance/orders", json=ORDEN, headers=auth()).json()["order_id"]
+    """La reparación va en otra orden, y las dos quedan enlazadas."""
+    recarga_id = client.post("/maintenance/orders", json=ORDEN, headers=auth()).json()["order_id"]
+    url = f"/maintenance/orders/{recarga_id}"
     client.post(f"{url}/withdraw", headers=auth())
-    recarga = client.post(f"{url}/start-task", headers=auth()).json()["task"]["task_id"]
+    tarea = client.post(f"{url}/start-task", headers=auth()).json()["task"]["task_id"]
     for accion, cuerpo, esperado in [
             ("switch-to-repair", None, (409, "repair_not_allowed")),
-            ("complete", {"task_id": recarga, "result": "FAILED", "notes": "no carga"}, (200, "IN_PROGRESS")),
-            ("switch-to-repair", {"description": "cambiar batería"}, (200, "IN_PROGRESS")),
-            ("complete", {"task_id": recarga, "result": "OK"}, (409, "task_changed")),
-            ("switch-to-repair", None, (409, "repair_not_allowed"))]:
+            ("complete", {"task_id": tarea, "result": "FAILED", "notes": "no carga"}, (200, "IN_PROGRESS")),
+            ("switch-to-repair", {"description": "cambiar batería"}, (201, "IN_PROGRESS")),
+            ("complete", {"task_id": tarea, "result": "OK"}, (409, "invalid_order_status")),
+            ("switch-to-repair", None, (409, "invalid_order_status"))]:
         resp = client.post(f"{url}/{accion}", json=cuerpo, headers=auth())
         assert (resp.status_code, resp.json().get("code") or resp.json()["status"]) == esperado
-    task = client.get(url, headers=auth()).json()["task"]
-    assert (task["kind"], task["description"], task["result"]) == ("REPAIR", "cambiar batería", None)
-    resp = client.post(f"{url}/complete", json={"task_id": task["task_id"], "result": "OK"}, headers=auth())
-    assert (resp.status_code, resp.json()["status"]) == (200, "COMPLETED")
+
+    recarga = client.get(url, headers=auth()).json()
+    assert (recarga["status"], recarga["reason"], recarga["task"]["status"], recarga["task"]["result"],
+            recarga["previous_order_id"]) == ("REPLACED", "LOW_BATTERY", "CANCELLED", "FAILED", None)
+    assert client.get("/maintenance/orders?status=REPLACED", headers=auth()).json()["orders"] == [recarga]
+
+    url = f"/maintenance/orders/{recarga['next_order_id']}"
+    reparacion = client.get(url, headers=auth()).json()
+    assert (reparacion["previous_order_id"], reparacion["next_order_id"], reparacion["reason"],
+            reparacion["task"]["kind"], reparacion["task"]["description"]) == (
+        recarga_id, None, "BREAKDOWN", "REPAIR", "cambiar batería")
+    for accion, cuerpo, esperado in [
+            ("complete", {"task_id": tarea, "result": "OK"}, (409, "task_changed")),
+            ("switch-to-repair", None, (409, "repair_not_allowed")),
+            ("complete", {"task_id": reparacion["task"]["task_id"], "result": "OK"}, (200, "COMPLETED")),
+            ("return-to-service", None, (200, "RETURNED"))]:
+        resp = client.post(f"{url}/{accion}", json=cuerpo, headers=auth())
+        assert (resp.status_code, resp.json().get("code") or resp.json()["status"]) == esperado
+    assert client.post("/maintenance/orders", json=ORDEN, headers=auth()).status_code == 201
 
 
 def _orden_completada(client, auth):

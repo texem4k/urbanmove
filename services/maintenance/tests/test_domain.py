@@ -9,8 +9,8 @@ from services.maintenance.adapters.aws import dynamodb_repository
 from services.maintenance.domain.errors import (ConcurrentUpdate, Forbidden, InvalidTransition, OrderAlreadyOpen,
                                                 OrderNotFound, RepairNotAllowed, TaskChanged, VehicleNotFound,
                                                 VehicleNotWithdrawable)
-from services.maintenance.domain.model import (OrderReason, OrderStatus, MaintenanceTask, TaskResult, TaskStatus,
-                                               VehicleState, VehicleType)
+from services.maintenance.domain.model import (OrderReason, OrderStatus, MaintenanceTask, Task, TaskResult,
+                                               TaskStatus, VehicleState, VehicleType)
 from urbanmove_shared.envelope import new_event
 from urbanmove_shared.ports import Actor
 
@@ -202,34 +202,113 @@ def test_si_la_verificacion_falla_la_tarea_sigue_en_curso(ctx):
     assert ctx.service.get_order(LEO, order.order_id) == completada  # sin restos de las notas anteriores
 
 
+def averiada(ctx, notas="freno roto", **cambios):
+    """Una orden en curso cuya verificación ha fallado: se puede pasar a reparación."""
+    order = avanzar(ctx, abrir(ctx, **cambios), OrderStatus.IN_PROGRESS)
+    fallida = verificar(ctx, order.order_id, TaskResult.FAILED, notas)
+    ctx.clock.advance(timedelta(seconds=1))
+    return fallida
+
+
 @pytest.mark.parametrize("reason", [OrderReason.LOW_BATTERY, OrderReason.REVIEW_DUE])
-def test_si_aparece_una_averia_la_tarea_pasa_a_reparacion(ctx, reason):
-    order = avanzar(ctx, abrir(ctx, reason=reason), OrderStatus.IN_PROGRESS)
-    with pytest.raises(RepairNotAllowed):  # sin verificar todavía
-        ctx.service.switch_to_repair(LEO, order.order_id)
-    verificar(ctx, order.order_id, TaskResult.FAILED, "freno roto")
+def test_si_aparece_una_averia_se_cierra_la_orden_y_se_abre_otra(ctx, reason):
+    order = averiada(ctx, reason=reason)
+    antes = {e.event_id for e in ctx.events()}
+    ana = Actor("ana", "maintenance", AHORA)
+    reparacion = ctx.service.switch_to_repair(ana, order.order_id)
+    ahora, task = ctx.clock.now(), reparacion.task
+
+    assert reparacion.order_id != order.order_id and task.task_id != order.task.task_id
+    assert reparacion == replace(
+        order, order_id=reparacion.order_id, reason=OrderReason.BREAKDOWN, created_by="ana", created_at=ahora,
+        updated_at=ahora, description="freno roto", withdrawn_by="leo", previous_order_id=order.order_id,
+        task=Task(task.task_id, MaintenanceTask.REPAIR, TaskStatus.IN_PROGRESS, "ana", ahora, description="freno roto"))
+    cerrada = replace(order, status=OrderStatus.REPLACED, updated_at=ahora, next_order_id=reparacion.order_id,
+                      task=replace(order.task, status=TaskStatus.CANCELLED))
+    assert ctx.service.get_order(LEO, order.order_id) == cerrada
+    assert ctx.service.get_order(LEO, reparacion.order_id) == reparacion
+    assert ctx.service.list_orders(LEO, vehicle_id="v1").orders == [reparacion, cerrada]
+
+    # Sin MaintenanceCompleted ni VehicleReturnedToService: el vehículo no sale del taller.
+    comunes = {"order_id": reparacion.order_id, "vehicle_id": "v1", "vehicle_type": "scooter", "zone_id": "triana",
+               "user_ref": "ana"}
+    origen = {"previous_order_id": order.order_id, "previous_reason": reason.value}
+    assert {e.event_type: e.data for e in ctx.events() if e.event_id not in antes} == {
+        "MaintenanceOrderCreated": comunes | origen | {"reason": "BREAKDOWN"},
+        "MaintenanceTaskStarted": comunes | {"task_id": task.task_id, "task_type": "REPAIR"}}
+    assert len(ctx.events()) == len(antes) + 2
+
     ctx.clock.advance(timedelta(seconds=1))
-    reparacion = ctx.service.switch_to_repair(Actor("ana", "maintenance", AHORA), order.order_id)
-    task = reparacion.task
-    assert (reparacion.status, reparacion.reason, task.kind, task.status, task.started_by, task.started_at,
-            task.description, task.result, task.verified_by, task.notes) == (
-        OrderStatus.IN_PROGRESS, reason, MaintenanceTask.REPAIR, TaskStatus.IN_PROGRESS, "ana", ctx.clock.now(),
-        "freno roto", None, None, None)
-    assert task.task_id != order.task.task_id
-    assert ctx.service.get_order(LEO, order.order_id) == reparacion
-    evento = ctx.events()[-1]
-    assert (evento.event_type, evento.data["task_id"], evento.data["task_type"]) == (
-        "MaintenanceTaskStarted", task.task_id, "REPAIR")
-    ctx.clock.advance(timedelta(seconds=1))
-    verificar(ctx, order.order_id)
-    assert (ctx.events()[-1].data["task_type"], ctx.events()[-1].data["reason"]) == ("REPAIR", reason.value)
-    assert avanzar(ctx, order, OrderStatus.RETURNED).status is OrderStatus.RETURNED
+    verificar(ctx, reparacion.order_id)
+    assert (ctx.events()[-1].event_type, ctx.events()[-1].data) == (
+        "MaintenanceCompleted", comunes | origen | {"user_ref": "leo", "reason": "BREAKDOWN",
+                                                    "task_id": task.task_id, "task_type": "REPAIR"})
 
 
 def test_la_reparacion_puede_llevar_su_propia_descripcion(ctx):
+    reparacion = ctx.service.switch_to_repair(LEO, averiada(ctx).order_id, "cambiar batería")
+    assert (reparacion.description, reparacion.task.description) == ("cambiar batería", "cambiar batería")
+
+
+def test_no_se_pasa_a_reparacion_sin_verificar(ctx):
     order = avanzar(ctx, abrir(ctx), OrderStatus.IN_PROGRESS)
-    verificar(ctx, order.order_id, TaskResult.FAILED, "no carga")
-    assert ctx.service.switch_to_repair(LEO, order.order_id, "cambiar batería").task.description == "cambiar batería"
+    with pytest.raises(RepairNotAllowed):
+        ctx.service.switch_to_repair(LEO, order.order_id)
+    assert ctx.service.list_orders(LEO).orders == [order]
+
+
+def test_el_vehiculo_sigue_ocupado_hasta_acabar_la_reparacion(ctx):
+    order = averiada(ctx)
+    reparacion = ctx.service.switch_to_repair(LEO, order.order_id)
+    with pytest.raises(OrderAlreadyOpen) as error:
+        abrir(ctx)
+    assert error.value.order_id == reparacion.order_id
+    avanzar(ctx, reparacion, OrderStatus.RETURNED)
+    abrir(ctx)
+
+
+def test_una_orden_sustituida_no_admite_nada_mas(ctx):
+    """Un reintento, o alguien con la pantalla sin actualizar."""
+    order = averiada(ctx)
+    reparacion = ctx.service.switch_to_repair(LEO, order.order_id)
+    cerrada, eventos = ctx.service.get_order(LEO, order.order_id), len(ctx.events())
+    for accion in [*ACCIONES.values(), lambda ctx, order_id: ctx.service.switch_to_repair(LEO, order_id),
+                   lambda ctx, order_id: ctx.service.complete(LEO, order_id, order.task.task_id, TaskResult.OK)]:
+        with pytest.raises(InvalidTransition):
+            accion(ctx, order.order_id)
+    assert ctx.service.list_orders(LEO).orders == [reparacion, cerrada]
+    assert len(ctx.events()) == eventos
+
+
+def test_dos_pasos_a_reparacion_simultaneos_solo_abren_una_orden(ctx):
+    order = averiada(ctx)
+    eventos = len(ctx.events())
+
+    def intentar(_):
+        try:
+            return ctx.service.switch_to_repair(LEO, order.order_id)
+        except (InvalidTransition, ConcurrentUpdate):
+            return None
+    with ThreadPoolExecutor(8) as hilos:
+        [reparacion] = [o for o in hilos.map(intentar, range(8)) if o]
+    assert ctx.service.get_order(LEO, order.order_id).next_order_id == reparacion.order_id
+    assert len(ctx.service.list_orders(LEO).orders) == 2 and len(ctx.events()) == eventos + 2
+
+
+def test_si_la_orden_cambia_a_la_vez_no_se_sustituye(ctx):
+    """Otra verificación, leída tarde: ni se cierra la orden ni queda la nueva a medias."""
+    order = averiada(ctx)
+    actual = verificar(ctx, order.order_id, TaskResult.FAILED, "también la luz")
+    eventos = len(ctx.events())
+    nueva = replace(order, order_id="nueva", previous_order_id=order.order_id)
+    cerrada = replace(order, status=OrderStatus.REPLACED, next_order_id="nueva")
+    with pytest.raises(ConcurrentUpdate):
+        ctx.repository.replace_order(cerrada, order, nueva, [new_event("MaintenanceOrderCreated", "maintenance", {})])
+    assert ctx.service.list_orders(LEO).orders == [actual]
+    assert len(ctx.events()) == eventos
+    with pytest.raises(OrderAlreadyOpen) as error:
+        abrir(ctx)
+    assert error.value.order_id == order.order_id
 
 
 def test_una_reparacion_no_pasa_a_reparacion(ctx):
@@ -241,14 +320,12 @@ def test_una_reparacion_no_pasa_a_reparacion(ctx):
     assert ctx.service.get_order(LEO, order.order_id) == fallida
 
 
-def test_verificar_la_recarga_no_da_por_buena_la_reparacion(ctx):
-    """Un reintento, o alguien con la pantalla sin actualizar."""
-    order = avanzar(ctx, abrir(ctx), OrderStatus.IN_PROGRESS)
-    verificar(ctx, order.order_id, TaskResult.FAILED)
+def test_solo_se_verifica_la_tarea_de_la_orden(ctx):
+    order = averiada(ctx)
     reparacion = ctx.service.switch_to_repair(LEO, order.order_id)
     with pytest.raises(TaskChanged):
-        ctx.service.complete(LEO, order.order_id, order.task.task_id, TaskResult.OK)
-    assert ctx.service.get_order(LEO, order.order_id) == reparacion
+        ctx.service.complete(LEO, reparacion.order_id, order.task.task_id, TaskResult.OK)
+    assert ctx.service.get_order(LEO, reparacion.order_id) == reparacion
 
 
 def test_cambios_simultaneos_sin_cambio_de_estado(ctx):
@@ -298,9 +375,10 @@ ACCIONES = {
 }
 
 
-@pytest.mark.parametrize("estado", list(OrderStatus))
+@pytest.mark.parametrize("estado", [e for e in OrderStatus if e is not OrderStatus.REPLACED])
 def test_cada_accion_solo_desde_su_estado(ctx, estado):
-    """Desde cada estado, solo vale la acción que lleva al siguiente; el resto no cambia nada."""
+    """Desde cada estado, solo vale la acción que lleva al siguiente; el resto no cambia nada.
+    REPLACED no es un paso del ciclo: tiene su propio test."""
     order = abrir(ctx)
     if estado is not OrderStatus.CREATED:
         order = avanzar(ctx, order, estado)

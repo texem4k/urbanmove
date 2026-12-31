@@ -1,4 +1,4 @@
-"""Modelo de Mantenimiento: una orden por cada vez que un vehículo sale del servicio, con una sola tarea."""
+"""Modelo de Mantenimiento: una orden por tarea. Un vehículo puede pasar de una orden a otra sin volver al servicio."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -39,14 +39,16 @@ class OrderStatus(str, Enum):
     CREATED -> WITHDRAWN (WITHDRAWN) -> IN_PROGRESS (CHARGING o REPAIRING)
             -> COMPLETED (READY_FOR_SERVICE) -> RETURNED (AVAILABLE)
 
-    Si la tarea pasa a ser una reparación, la orden sigue en IN_PROGRESS y sale otro MaintenanceTaskStarted: el
-    vehículo va de CHARGING a REPAIRING, o repite REPAIRING si era una revisión. El plan §4 aún no recoge esas transiciones: Disponibilidad debe admitirlas.
+    Si aparece una avería, la orden pasa de IN_PROGRESS a REPLACED y la sigue otra, que nace en IN_PROGRESS con la
+    reparación. El vehículo no vuelve al servicio entre las dos: va de CHARGING a REPAIRING, o repite REPAIRING si
+    era una revisión. El plan §4 aún no recoge esas transiciones: Disponibilidad debe admitirlas.
     """
     CREATED = "CREATED"
     WITHDRAWN = "WITHDRAWN"      # el vehículo ya no está disponible
     IN_PROGRESS = "IN_PROGRESS"  # la tarea está empezada
     COMPLETED = "COMPLETED"      # el vehículo funciona, pendiente de volver al servicio
     RETURNED = "RETURNED"        # el vehículo vuelve a estar disponible; la orden se cierra
+    REPLACED = "REPLACED"        # cerrada sin terminar: el vehículo sigue en mantenimiento con `next_order_id`
 
 
 class MaintenanceTask(str, Enum):
@@ -66,6 +68,7 @@ TASK_FOR = {
 class TaskStatus(str, Enum):
     IN_PROGRESS = "IN_PROGRESS"
     COMPLETED = "COMPLETED"
+    CANCELLED = "CANCELLED"  # se dejó sin terminar porque otra orden sustituyó a la suya
 
 
 class TaskResult(str, Enum):
@@ -106,6 +109,8 @@ class Order:
     withdrawn_by: str | None = None
     completed_by: str | None = None
     returned_by: str | None = None
+    previous_order_id: str | None = None  # la orden a la que sustituye
+    next_order_id: str | None = None      # la que la sustituye; solo en REPLACED
 
 
 @dataclass(frozen=True)

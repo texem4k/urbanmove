@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import replace
+from datetime import datetime
 from typing import Any
 
 from services.maintenance.domain.errors import (Forbidden, InvalidTransition, OrderNotFound, RepairNotAllowed,
@@ -62,30 +63,34 @@ class MaintenanceService:
     def start_task(self, actor: Actor, order_id: str, description: str | None = None) -> Order:
         """Crea la tarea ya empezada. El motivo de la orden decide cuál es."""
         order = self._preparar(actor, order_id, OrderStatus.WITHDRAWN)
-        return self._empezar(actor, order, TASK_FOR[order.reason], description)
+        ahora = self._clock.now()
+        task = _tarea_empezada(actor, order.reason, description, ahora)
+        nueva = replace(order, status=OrderStatus.IN_PROGRESS, updated_at=ahora, task=task)
+        return self._guardar(actor, order, nueva, "MaintenanceTaskStarted", **_datos_tarea(task))
 
     def switch_to_repair(self, actor: Actor, order_id: str, description: str | None = None) -> Order:
-        """Al verificar una recarga o una revisión ha aparecido una avería: la tarea pasa a ser una reparación.
+        """Al verificar una recarga o una revisión ha aparecido una avería: cierra la orden y abre otra, con la
+        reparación ya empezada. Devuelve la nueva.
 
-        Sustituye a la anterior. Sin `description`, hereda las notas de la verificación, que cuentan qué falló.
+        Sin `description`, hereda las notas de la verificación, que cuentan qué falló.
         """
         order = self._preparar(actor, order_id, OrderStatus.IN_PROGRESS)
         if order.task.kind is MaintenanceTask.REPAIR:
             raise RepairNotAllowed("la tarea ya es una reparación")
         if order.task.result is not TaskResult.FAILED:
             raise RepairNotAllowed("antes hay que verificar el vehículo y que falle")
-        return self._empezar(actor, order, MaintenanceTask.REPAIR, description or order.task.notes)
+        return self._sustituir(actor, order, OrderReason.BREAKDOWN, description or order.task.notes)
 
     def complete(self, actor: Actor, order_id: str, task_id: str, result: TaskResult,
                  notes: str | None = None) -> Order:
         """Anota la verificación del vehículo. Con OK queda listo para volver al servicio; con FAILED, la tarea
         sigue en curso y no se emite evento, porque el vehículo no cambia de estado.
 
-        Pide `task_id` para no dar por buena una reparación a la que se haya pasado mientras tanto.
+        Pide `task_id` para no dar por buena una tarea distinta de la que se ha comprobado.
         """
         order = self._preparar(actor, order_id, OrderStatus.IN_PROGRESS)
         if order.task.task_id != task_id:
-            raise TaskChanged("la tarea de la orden ya no es esa; vuelve a consultarla")
+            raise TaskChanged("esa no es la tarea de la orden; vuelve a consultarla")
         ahora = self._clock.now()
         task = replace(order.task, result=result, verified_by=actor.user_ref, notes=notes)
         if result is TaskResult.FAILED:
@@ -94,9 +99,9 @@ class MaintenanceService:
             return nueva
         task = replace(task, status=TaskStatus.COMPLETED, completed_at=ahora)
         nueva = replace(order, status=OrderStatus.COMPLETED, updated_at=ahora, completed_by=actor.user_ref, task=task)
-        # Con el motivo: si la tarea pasó a reparación, `task_type` ya no dice que tocaba revisión.
+        origen = _datos_origen(self._buscar(order.previous_order_id)) if order.previous_order_id else {}
         return self._guardar(actor, order, nueva, "MaintenanceCompleted", reason=order.reason.value,
-                             **_datos_tarea(task))
+                             **_datos_tarea(task), **origen)
 
     def return_to_service(self, actor: Actor, order_id: str, zone_id: str | None = None) -> Order:
         """El vehículo vuelve a estar disponible y la orden se cierra: admite una orden nueva.
@@ -108,12 +113,24 @@ class MaintenanceService:
                         returned_by=actor.user_ref, zone_id=zone_id or order.zone_id)
         return self._guardar(actor, order, nueva, "VehicleReturnedToService")
 
-    def _empezar(self, actor: Actor, order: Order, kind: MaintenanceTask, description: str | None) -> Order:
+    def _sustituir(self, actor: Actor, order: Order, reason: OrderReason, description: str | None) -> Order:
+        """Cierra la orden sin terminar y abre otra para el mismo vehículo, que ya está retirado.
+
+        No emite MaintenanceCompleted ni VehicleReturnedToService: harían pasar el vehículo por READY_FOR_SERVICE o
+        AVAILABLE, y Disponibilidad solo admite otra tarea desde CHARGING o REPAIRING (plan §4).
+        """
         ahora = self._clock.now()
-        task = Task(task_id=str(uuid.uuid4()), kind=kind, status=TaskStatus.IN_PROGRESS, started_by=actor.user_ref,
-                    started_at=ahora, description=description)
-        nueva = replace(order, status=OrderStatus.IN_PROGRESS, updated_at=ahora, task=task)
-        return self._guardar(actor, order, nueva, "MaintenanceTaskStarted", **_datos_tarea(task))
+        nueva = Order(order_id=str(uuid.uuid4()), vehicle_id=order.vehicle_id, vehicle_type=order.vehicle_type,
+                      zone_id=order.zone_id, reason=reason, status=OrderStatus.IN_PROGRESS,
+                      created_by=actor.user_ref, created_at=ahora, updated_at=ahora, description=description,
+                      task=_tarea_empezada(actor, reason, description, ahora), withdrawn_by=order.withdrawn_by,
+                      previous_order_id=order.order_id)
+        cerrada = replace(order, status=OrderStatus.REPLACED, updated_at=ahora, next_order_id=nueva.order_id,
+                          task=replace(order.task, status=TaskStatus.CANCELLED))
+        self._repository.replace_order(cerrada, order, nueva, [
+            self._evento("MaintenanceOrderCreated", actor, nueva, reason=reason.value, **_datos_origen(order)),
+            self._evento("MaintenanceTaskStarted", actor, nueva, **_datos_tarea(nueva.task))])
+        return nueva
 
     def _preparar(self, actor: Actor, order_id: str, necesario: OrderStatus) -> Order:
         _exigir_rol(actor)
@@ -137,6 +154,16 @@ class MaintenanceService:
         if order is None:
             raise OrderNotFound("la orden no existe")
         return order
+
+
+def _tarea_empezada(actor: Actor, reason: OrderReason, description: str | None, ahora: datetime) -> Task:
+    return Task(task_id=str(uuid.uuid4()), kind=TASK_FOR[reason], status=TaskStatus.IN_PROGRESS,
+                started_by=actor.user_ref, started_at=ahora, description=description)
+
+
+def _datos_origen(anterior: Order) -> dict[str, str]:
+    """La orden sustituida y su motivo: sin él, Telemetría no sabría que el vehículo entró, p. ej., por una revisión."""
+    return {"previous_order_id": anterior.order_id, "previous_reason": anterior.reason.value}
 
 
 def _datos_tarea(task: Task) -> dict[str, str]:

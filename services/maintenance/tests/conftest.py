@@ -1,4 +1,5 @@
 from datetime import timedelta
+from threading import Lock
 from types import SimpleNamespace
 
 import boto3
@@ -37,6 +38,16 @@ def crear_tabla(client):
         GlobalSecondaryIndexes=[indice("orders-by-date", "entity"), indice("orders-by-vehicle", "vehicle_id")])
 
 
+def de_una_en_una(client):
+    """`moto` no aísla las transacciones entre hilos, y DynamoDB sí: sin esto, los tests simultáneos fallan a veces."""
+    candado, llamar = Lock(), client._make_api_call
+
+    def con_candado(*args, **kwargs):
+        with candado:
+            return llamar(*args, **kwargs)
+    client._make_api_call = con_candado
+
+
 @pytest.fixture
 def dynamodb(monkeypatch):
     for variable in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
@@ -44,6 +55,7 @@ def dynamodb(monkeypatch):
     with mock_aws():
         client = boto3.client("dynamodb", region_name="us-east-1")
         crear_tabla(client)
+        de_una_en_una(client)
         yield client
 
 

@@ -18,13 +18,13 @@ from services.maintenance.domain.errors import ConcurrentUpdate, OrderAlreadyOpe
 from services.maintenance.domain.model import (Order, OrderPage, OrderReason, OrderStatus, Task, MaintenanceTask,
                                                TaskResult, TaskStatus, VehicleType, cursor_of)
 from urbanmove_shared.envelope import Envelope
-from urbanmove_shared.outbox import transact_with_event
+from urbanmove_shared.outbox import build_outbox_item, transact_with_event
 from urbanmove_shared.ports import TOPIC_DOMAIN
-from urbanmove_shared.transactions import Delete, Put, TransactionalTable, TransactionCanceled, Update
+from urbanmove_shared.transactions import Delete, Operation, Put, TransactionalTable, TransactionCanceled, Update
 
 ENTITY = "ORDER"
 _INMUTABLES = ("PK", "SK", "entity", "list_key", "order_id", "vehicle_id", "vehicle_type", "reason",
-               "created_by", "created_at", "description")
+               "created_by", "created_at", "description", "previous_order_id")
 
 
 class TableRepository:
@@ -45,25 +45,39 @@ class TableRepository:
             raise OrderAlreadyOpen(existente["order_id"]) from None
 
     def save_transition(self, order: Order, previous: Order, event: Envelope | None = None) -> None:
-        cambios = {k: v for k, v in order_item(order).items() if k not in _INMUTABLES}
-        esperado = {"status": previous.status.value}
-        if previous.task is not None:
-            # También la tarea: una verificación fallida o el paso a reparación no cambian el estado.
-            esperado["task"] = _task_json(previous.task)
-        ops = [Update(f"ORDER#{order.order_id}", "META", cambios, expect=esperado)]
+        ops: list[Operation] = [_update_order(order, previous)]
         if order.status is OrderStatus.RETURNED:
             ops.append(Delete(f"LOCK#{order.vehicle_id}", "LOCK", must_exist=True, expect={"order_id": order.order_id}))
+        self._aplicar(ops, [event] if event else [], order.updated_at)
+
+    def replace_order(self, closed: Order, previous: Order, replacement: Order, events: list[Envelope]) -> None:
+        self._aplicar([
+            _update_order(closed, previous),
+            Put(order_item(replacement), if_not_exists=True),
+            Update(f"LOCK#{closed.vehicle_id}", "LOCK", {"order_id": replacement.order_id},
+                   expect={"order_id": closed.order_id})], events, closed.updated_at)
+
+    def _aplicar(self, ops: list[Operation], events: list[Envelope], ahora: datetime) -> None:
+        """Las operaciones y sus eventos, en una sola transacción."""
+        eventos = [Put(build_outbox_item(TOPIC_DOMAIN, event, ahora)) for event in events]
         try:
-            if event is None:
-                self._tx.transact_write(ops)
-            else:
-                transact_with_event(self._tx, ops, TOPIC_DOMAIN, event, order.updated_at)
+            self._tx.transact_write([*ops, *eventos])
         except TransactionCanceled:
             raise ConcurrentUpdate("la orden cambió mientras se procesaba la petición; consúltala antes de repetirla") from None
 
     def find_order(self, order_id: str) -> Order | None:
         item = self._tx.get(f"ORDER#{order_id}", "META")
         return to_order(item) if item else None
+
+
+def _update_order(order: Order, previous: Order) -> Update:
+    """Guarda los cambios de la orden solo si nadie la ha cambiado desde `previous`."""
+    cambios = {k: v for k, v in order_item(order).items() if k not in _INMUTABLES}
+    esperado = {"status": previous.status.value}
+    if previous.task is not None:
+        # También la tarea: una verificación fallida no cambia el estado.
+        esperado["task"] = _task_json(previous.task)
+    return Update(f"ORDER#{order.order_id}", "META", cambios, expect=esperado)
 
 
 def page_of(orders: list[Order], limit: int) -> OrderPage:
@@ -80,7 +94,8 @@ def order_item(order: Order) -> dict[str, str]:
             "created_by": order.created_by, "created_at": order.created_at.isoformat(),
             "updated_at": order.updated_at.isoformat(), "description": order.description,
             "task": _task_json(order.task) if order.task else None, "withdrawn_by": order.withdrawn_by,
-            "completed_by": order.completed_by, "returned_by": order.returned_by}
+            "completed_by": order.completed_by, "returned_by": order.returned_by,
+            "previous_order_id": order.previous_order_id, "next_order_id": order.next_order_id}
     return {k: v for k, v in item.items() if v is not None}
 
 
@@ -91,7 +106,8 @@ def to_order(item: dict[str, str]) -> Order:
         created_by=item["created_by"], created_at=datetime.fromisoformat(item["created_at"]),
         updated_at=datetime.fromisoformat(item["updated_at"]), description=item.get("description"),
         task=_to_task(item["task"]) if "task" in item else None, withdrawn_by=item.get("withdrawn_by"),
-        completed_by=item.get("completed_by"), returned_by=item.get("returned_by"))
+        completed_by=item.get("completed_by"), returned_by=item.get("returned_by"),
+        previous_order_id=item.get("previous_order_id"), next_order_id=item.get("next_order_id"))
 
 
 def _task_json(task: Task) -> str:
