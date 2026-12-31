@@ -7,8 +7,8 @@ from urbanmove_shared.adapters import factory
 from urbanmove_shared.adapters.memory.clock import FixedClock, SystemClock
 from urbanmove_shared.adapters.memory.metrics import InMemoryMetricsSink, NullMetricsSink
 from urbanmove_shared.adapters.memory.secrets import InMemorySecretStore, SecretNotFound
-from urbanmove_shared.config import Settings
-from urbanmove_shared.ports import Clock, MetricsSink, SecretStore
+from urbanmove_shared.config import ConfigError, Settings
+from urbanmove_shared.ports import Clock, MetricsSink, ProcessedEvents, SecretStore
 
 
 def test_cumplen_los_puertos():
@@ -67,3 +67,18 @@ def test_factory_memory():
     assert isinstance(factory.build_metrics_sink(aws), EmfMetricsSink)
     with pytest.raises(NotImplementedError):
         factory.build_secret_store(aws)
+
+
+def test_factory_eventos_procesados():
+    factory.reset_memory_bus()
+    cfg = Settings.from_env({})
+    procesados = factory.build_processed_events(cfg, "um-a")
+    assert isinstance(procesados, ProcessedEvents)
+    assert factory.build_processed_events(cfg, "um-a") is procesados
+    assert factory.build_processed_events(cfg, "um-b") is not procesados
+    factory.reset_memory_bus()
+    assert factory.build_processed_events(cfg, "um-a") is not procesados
+    with pytest.raises(ConfigError):
+        factory.build_processed_events(cfg, "")
+    from urbanmove_shared.adapters.aws.dynamodb_processed_events import DynamoProcessedEvents
+    assert isinstance(factory.build_processed_events(Settings.from_env({"BACKEND": "aws"}), "um-a"), DynamoProcessedEvents)

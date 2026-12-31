@@ -10,7 +10,7 @@ from urbanmove_shared.adapters.aws.dynamodb_processed_events import DynamoProces
 from urbanmove_shared.adapters.aws.dynamodb_table import DynamoTransactionalTable
 from urbanmove_shared.adapters.aws.sns_publisher import SnsPublisher
 from urbanmove_shared.adapters.memory.clock import FixedClock
-from urbanmove_shared.adapters.memory.processed_events import process_once
+from urbanmove_shared.adapters.memory.processed_events import EventInProgress, InMemoryProcessedEvents, process_once
 from urbanmove_shared.envelope import new_event
 from urbanmove_shared.outbox import build_outbox_item
 from urbanmove_shared.ports import EventPublisher, ProcessedEvents
@@ -94,3 +94,20 @@ def test_processed_events_dynamodb_ciclo_y_alquiler(ddb):
     reloj.advance(timedelta(days=1))
     assert p.try_start(e.event_id) is False        # hecho: nunca más
     assert process_once(p, new_event("X", "s", {}), lambda _: None) is True
+
+
+@pytest.mark.parametrize("backend", ["memory", "dynamodb"])
+def test_un_evento_a_medias_no_se_da_por_duplicado(ddb, backend):
+    """Un proceso muere a mitad: el evento se reintenta hasta que alguien lo termina."""
+    reloj, vistos, e = FixedClock(AHORA), [], new_event("X", "s", {})
+    p = (InMemoryProcessedEvents(reloj, lease_segundos=60) if backend == "memory"
+         else DynamoProcessedEvents(ddb, "t", reloj, lease_segundos=60))
+    assert p.is_done(e.event_id) is False
+    p.try_start(e.event_id)  # y muere aquí
+    with pytest.raises(EventInProgress):
+        process_once(p, e, vistos.append)
+    assert p.is_done(e.event_id) is False and vistos == []
+    reloj.advance(timedelta(seconds=61))
+    assert process_once(p, e, vistos.append) is True
+    assert process_once(p, e, vistos.append) is False
+    assert p.is_done(e.event_id) is True and vistos == [e]

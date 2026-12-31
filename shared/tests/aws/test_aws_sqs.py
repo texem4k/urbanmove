@@ -4,8 +4,8 @@ import json
 import pytest
 
 pytest.importorskip("urbanmove_shared.adapters.aws.sqs_consumer")
-from urbanmove_shared.adapters.aws.sqs_consumer import SqsConsumer  # noqa: E402
-from urbanmove_shared.envelope import new_event  # noqa: E402
+from urbanmove_shared.adapters.aws.sqs_consumer import SqsConsumer, read_sqs_body  # noqa: E402
+from urbanmove_shared.envelope import EnvelopeError, new_event  # noqa: E402
 
 
 def _evento():
@@ -49,6 +49,15 @@ def test_sqs_mensaje_malo_no_tumba_el_lote():
     sqs = FakeSqs(["no es json", json.dumps({"x": 1}), json.dumps([1]), ev.to_json()])
     deliveries = SqsConsumer(sqs, "url").poll()
     assert [d.envelope for d in deliveries] == [ev]
+
+
+@pytest.mark.parametrize("body", [
+    "secreto", "null", "[1]", '{"x": 1}', '{"TopicArn": "arn:x"}', '{"TopicArn": "arn:x", "Message": 1}',
+    '{"TopicArn": "arn:x", "Message": "secreto"}', None])
+def test_leer_un_mensaje_invalido_da_siempre_el_mismo_error(body):
+    with pytest.raises(EnvelopeError) as error:
+        read_sqs_body(body)
+    assert "secreto" not in str(error.value)
 
 
 @pytest.mark.parametrize("pedido,esperado", [(0, 1), (50, 10), (5, 5)])

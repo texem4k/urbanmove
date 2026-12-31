@@ -116,7 +116,11 @@ class ProcessedEvents(Protocol):
 
     def try_start(self, event_id: str) -> bool:
         """True si este proceso debe procesar el evento: es nuevo, o su alquiler anterior caducó.
-        False si ya está hecho o lo está procesando otro con el alquiler vigente."""
+        False si ya está hecho o lo está procesando otro con el alquiler vigente: `is_done` los distingue."""
+        ...
+
+    def is_done(self, event_id: str) -> bool:
+        """True si el evento ya se procesó entero. Un evento a medias no cuenta: puede que nadie lo termine."""
         ...
 
     def complete(self, event_id: str) -> None:

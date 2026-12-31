@@ -14,6 +14,10 @@ from urbanmove_shared.ports import Clock
 LEASE_SEGUNDOS_DEFECTO = 300
 
 
+class EventInProgress(Exception):
+    """Otro proceso tiene el evento a medias, o murió a mitad. No hay que confirmarlo: la cola debe reintentarlo."""
+
+
 class InMemoryProcessedEvents:
     def __init__(self, clock: Clock, lease_segundos: int = LEASE_SEGUNDOS_DEFECTO) -> None:
         self._clock = clock
@@ -30,6 +34,9 @@ class InMemoryProcessedEvents:
         self._en_curso[event_id] = self._clock.now() + self._lease
         return True
 
+    def is_done(self, event_id: str) -> bool:
+        return event_id in self._hechos
+
     def complete(self, event_id: str) -> None:
         self._en_curso.pop(event_id, None)
         self._hechos.add(event_id)
@@ -41,9 +48,12 @@ class InMemoryProcessedEvents:
 def process_once(store, envelope: Envelope, handler: Callable[[Envelope], None]) -> bool:
     """Ejecuta `handler` una sola vez por `event_id`. Si falla, libera el alquiler y relanza
     el error para que el reintento de la cola lo procese. Si el proceso muere, el alquiler
-    caduca. Devuelve False si era duplicado (hecho o en curso)."""
+    caduca. Devuelve False si ya estaba hecho: se puede confirmar. Si está a medias, lanza
+    EventInProgress: darlo por duplicado lo perdería si el otro proceso ha muerto."""
     if not store.try_start(envelope.event_id):
-        return False
+        if store.is_done(envelope.event_id):
+            return False
+        raise EventInProgress("el evento está a medias en otro proceso")
     try:
         handler(envelope)
     except Exception:

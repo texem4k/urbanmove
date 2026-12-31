@@ -41,6 +41,10 @@ class DynamoProcessedEvents:
         except self._client.exceptions.ConditionalCheckFailedException:
             return False
 
+    def is_done(self, event_id: str) -> bool:
+        item = self._client.get_item(TableName=self._table, Key=self._key(event_id), ConsistentRead=True).get("Item")
+        return item is not None and item["status"]["S"] == "DONE"
+
     def complete(self, event_id: str) -> None:
         self._client.update_item(
             TableName=self._table, Key=self._key(event_id),

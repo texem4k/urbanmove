@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from urbanmove_shared.config import ConfigError, Settings, env_str
 from urbanmove_shared.ports import (Clock, EventConsumer, EventPublisher, MetricsSink,
-                                    ObjectStore, SecretStore)
+                                    ObjectStore, ProcessedEvents, SecretStore)
 from urbanmove_shared.transactions import TransactionalTable
 
 # Reintentos: con AWS los hace boto3 (ver `_boto_client`); en memoria no hay fallos pasajeros.
@@ -18,6 +18,7 @@ _MEMORY_STORE = None
 _MEMORY_METRICS = None
 _MEMORY_SECRETS = None
 _MEMORY_TABLES: dict = {}
+_MEMORY_PROCESSED: dict = {}
 
 
 def _memory_bus():
@@ -29,13 +30,14 @@ def _memory_bus():
 
 
 def reset_memory_bus() -> None:
-    """Para tests: empieza con bus, object store, métricas, secretos y tablas vacíos."""
+    """Para tests: empieza con bus, object store, métricas, secretos, tablas y eventos procesados vacíos."""
     global _MEMORY_BUS, _MEMORY_STORE, _MEMORY_METRICS, _MEMORY_SECRETS
     _MEMORY_BUS = None
     _MEMORY_STORE = None
     _MEMORY_METRICS = None
     _MEMORY_SECRETS = None
     _MEMORY_TABLES.clear()
+    _MEMORY_PROCESSED.clear()
 
 
 def _boto_client(settings: Settings, servicio: str):
@@ -95,6 +97,21 @@ def build_transactional_table(settings: Settings, table_name: str) -> Transactio
         return _MEMORY_TABLES[table_name]
     from .aws.dynamodb_table import DynamoTransactionalTable
     return DynamoTransactionalTable(_boto_client(settings, "dynamodb"), table_name)
+
+
+def build_processed_events(settings: Settings, table_name: str, lease_segundos: int = 300) -> ProcessedEvents:
+    """`lease_segundos`: más de lo que tarda el consumidor en procesar un lote y menos que el visibility
+    timeout de su cola. Así, si muere a mitad, el reintento encuentra el alquiler caducado."""
+    if not table_name:
+        raise ConfigError("Falta el nombre de la tabla de eventos procesados")
+    clock = build_clock(settings)
+    if settings.backend == "memory":
+        if table_name not in _MEMORY_PROCESSED:
+            from .memory.processed_events import InMemoryProcessedEvents
+            _MEMORY_PROCESSED[table_name] = InMemoryProcessedEvents(clock, lease_segundos)
+        return _MEMORY_PROCESSED[table_name]
+    from .aws.dynamodb_processed_events import DynamoProcessedEvents
+    return DynamoProcessedEvents(_boto_client(settings, "dynamodb"), table_name, clock, lease_segundos)
 
 
 def build_object_store(settings: Settings) -> ObjectStore:

@@ -10,6 +10,21 @@ from urbanmove_shared.ports import Delivery
 _log = get_logger(__name__)
 
 
+def read_sqs_body(body: str) -> Envelope:
+    """El evento que lleva un mensaje de SQS, con o sin el sobre de SNS (`raw_message_delivery`).
+
+    Vale para `SqsConsumer` y para las Lambdas, a las que AWS entrega los mensajes ya leídos.
+    Lanza EnvelopeError si no es un evento válido, sin repetir su contenido.
+    """
+    try:
+        payload = json.loads(body)
+        if isinstance(payload, dict) and "TopicArn" in payload:
+            payload = json.loads(payload["Message"])
+    except (ValueError, KeyError, TypeError):
+        raise EnvelopeError("el mensaje de SQS no contiene un evento JSON") from None
+    return Envelope.from_dict(payload)
+
+
 class SqsConsumer:
     def __init__(self, client, queue_url: str, wait_seconds: int = 20) -> None:
         self._sqs = client          # boto3.client("sqs"), inyectado: este módulo nunca ve credenciales
@@ -25,10 +40,8 @@ class SqsConsumer:
         deliveries = []
         for msg in resp.get("Messages", []):
             try:
-                body = json.loads(msg["Body"])
-                payload = json.loads(body["Message"]) if isinstance(body, dict) and "TopicArn" in body else body
-                deliveries.append(Delivery(envelope=Envelope.from_dict(payload), receipt=msg["ReceiptHandle"]))
-            except (ValueError, KeyError, TypeError, EnvelopeError):
+                deliveries.append(Delivery(envelope=read_sqs_body(msg["Body"]), receipt=msg["ReceiptHandle"]))
+            except EnvelopeError:
                 # Mensaje malo: no se confirma, así SQS lo reintenta y acaba en la DLQ.
                 # No se registra el cuerpo (puede llevar datos personales).
                 _log.warning("mensaje SQS descartado: no es un evento válido",
