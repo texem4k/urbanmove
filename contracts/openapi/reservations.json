@@ -141,6 +141,11 @@
       }
     },
     "securitySchemes": {
+      "APIKeyHeader": {
+        "in": "header",
+        "name": "X-Service-Token",
+        "type": "apiKey"
+      },
       "HTTPBearer": {
         "scheme": "bearer",
         "type": "http"
@@ -330,18 +335,6 @@
       "post": {
         "description": "Caduca las reservas vencidas. Solo lo llama la Lambda L1, cada minuto, con su token de servicio.",
         "operationId": "expire_due_reservations_expire_due_post",
-        "parameters": [
-          {
-            "in": "header",
-            "name": "x-service-token",
-            "required": false,
-            "schema": {
-              "default": "",
-              "title": "X-Service-Token",
-              "type": "string"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "content": {
@@ -374,6 +367,11 @@
             "description": "Unprocessable Content"
           }
         },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
         "summary": "Expire Due"
       }
     },

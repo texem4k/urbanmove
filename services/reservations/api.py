@@ -1,17 +1,17 @@
 """API HTTP de Reservas: traduce HTTP <-> dominio."""
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from http import HTTPStatus
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Header, Query, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict
 from starlette.exceptions import HTTPException
 
@@ -28,7 +28,9 @@ from urbanmove_shared.service_token import InvalidServiceToken, ServiceTokenVeri
 
 _ESTADOS = {Forbidden: 403, ReservationNotFound: 404, VehicleNotFound: 404, VehicleNotAvailable: 409,
             ReservationNotActive: 409, ReservationExpired: 409, ConcurrentUpdate: 409, AvailabilityUnavailable: 503}
-EXPIRACIONES_POR_LLAMADA = 100  # L1 llama cada minuto: lo que no quepa, en la siguiente
+# L1 llama cada minuto: lo que no quepa, en la siguiente. Una vencida sin marcar no bloquea su vehículo
+# (la caduca quien lo reserve), solo retrasa que Disponibilidad lo vuelva a mostrar libre.
+EXPIRACIONES_POR_LLAMADA = 500
 
 
 class ReservationRequest(BaseModel):
@@ -85,16 +87,20 @@ def autenticar(
     return request.app.state.tokens.verify_access(cabecera.credentials)
 
 
-def solo_l1(request: Request, x_service_token: Annotated[str, Header()] = "") -> None:
-    request.app.state.expiration_tokens.verify(x_service_token)
+def solo_l1(
+    request: Request,
+    token: Annotated[str | None, Depends(APIKeyHeader(name="X-Service-Token", auto_error=False))],
+) -> None:
+    """Con APIKeyHeader el contrato muestra la cabecera como obligatoria; si falta, 401 (no el 403 de FastAPI)."""
+    request.app.state.expiration_tokens.verify(token or "")
 
 
 # A nivel de módulo: con `from __future__ import annotations`, FastAPI no resuelve nombres locales.
 ActorActual = Annotated[Actor, Depends(autenticar)]
 
 
-def _ciclo_de_vida(worker: ConsumerWorker | None):
-    """Arranca el consumo de eventos con la app y lo para con ella."""
+def _ciclo_de_vida(worker: ConsumerWorker | None, al_parar: Sequence[Callable[[], None]]):
+    """Arranca el consumo de eventos con la app; al pararla, lo para y cierra lo demás (p. ej. clientes HTTP)."""
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         if worker:
@@ -104,12 +110,14 @@ def _ciclo_de_vida(worker: ConsumerWorker | None):
         finally:
             if worker:
                 worker.stop()
+            for cerrar in al_parar:
+                cerrar()
     return lifespan
 
 
 def create_app(service: ReservationService, tokens: TokenVerifier, expiration_tokens: ServiceTokenVerifier,
-               worker: ConsumerWorker | None = None) -> FastAPI:
-    app = FastAPI(title="UrbanMove - Reservas", version="1.0.0", lifespan=_ciclo_de_vida(worker))
+               worker: ConsumerWorker | None = None, al_parar: Sequence[Callable[[], None]] = ()) -> FastAPI:
+    app = FastAPI(title="UrbanMove - Reservas", version="1.0.0", lifespan=_ciclo_de_vida(worker, al_parar))
     app.state.tokens = tokens
     app.state.expiration_tokens = expiration_tokens
     app.add_middleware(BodyLimit)

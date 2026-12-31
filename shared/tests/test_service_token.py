@@ -37,6 +37,8 @@ def test_caduca_a_los_60_segundos(clock):
     {"type": "access"},
     {"iat": None},
     {"iat": "ayer"},
+    {"exp": None},
+    {"exp": "mañana"},
 ])
 def test_rechaza_tokens_de_otra_pareja_o_incompletos(clock, cambio):
     with pytest.raises(InvalidServiceToken):

@@ -1,7 +1,8 @@
 """Arranque: lee la configuración y conecta los adaptadores.
 
-En local necesita BACKEND=memory, PORT=8002, AVAILABILITY_URL (Disponibilidad arrancada), la misma
-JWT_SIGNING_KEY con la que arranca Identidad y una EXPIRATION_TOKEN_KEY. Desde la raíz del repo:
+En local necesita BACKEND=memory, AVAILABILITY_URL (Disponibilidad arrancada), la misma JWT_SIGNING_KEY
+con la que arranca Identidad y una EXPIRATION_TOKEN_KEY; PORT es opcional (8000 por defecto, 8002 si se
+arranca junto a los demás). En AWS, además, los SNS_TOPIC_ARN_* (para `ReservationRejected`). Desde la raíz:
     .venv/bin/python -m services.reservations.main
 """
 from __future__ import annotations
@@ -18,7 +19,7 @@ from services.reservations.adapters.table_repository import TableReservationRepo
 from services.reservations.api import create_app
 from services.reservations.consumer import handler
 from services.reservations.domain.service import ReservationService
-from urbanmove_shared.adapters.factory import build_clock, build_consumer, build_transactional_table
+from urbanmove_shared.adapters.factory import build_clock, build_consumer, build_publisher, build_transactional_table
 from urbanmove_shared.adapters.jwt_verifier import JwtTokenVerifier
 from urbanmove_shared.config import ConfigError, Settings, env_int, env_secret, env_str
 from urbanmove_shared.consumer_loop import ConsumerWorker
@@ -46,12 +47,13 @@ def build_app(env: Mapping[str, str] | None = None) -> FastAPI:
     if ttl <= 0:
         raise ConfigError("RESERVATION_TTL_SECONDS debe ser positivo")
     # OJO: en el despliegue, la infraestructura debe definir AVAILABILITY_URL o Reservas no arranca.
-    vehicles = HttpVehicleCatalog(availability_client(env_str(env, "AVAILABILITY_URL")))
+    http = availability_client(env_str(env, "AVAILABILITY_URL"))
     reservations = TableReservationRepository(build_transactional_table(settings, f"{settings.resource_prefix}{SERVICE}"))
-    service = ReservationService(reservations, vehicles, clock, timedelta(seconds=ttl))
+    service = ReservationService(reservations, HttpVehicleCatalog(http), build_publisher(settings), clock,
+                                 timedelta(seconds=ttl))
     worker = ConsumerWorker(build_consumer(settings, SERVICE), handler(service), nombre=f"{SERVICE}-events")
     return create_app(service, JwtTokenVerifier(jwt_key, clock),
-                      ServiceTokenVerifier(expiration_key, EXPIRATION_ISSUER, clock), worker)
+                      ServiceTokenVerifier(expiration_key, EXPIRATION_ISSUER, clock), worker, al_parar=[http.close])
 
 
 def main() -> None:

@@ -59,7 +59,7 @@ def ctx():
     catalog.poner(BICI)
     catalog.poner(PATIN, vehicle_type="scooter")
     return SimpleNamespace(clock=clock, bus=bus, table=table, repo=repo, catalog=catalog,
-                           service=ReservationService(repo, catalog, clock, TTL),
+                           service=ReservationService(repo, catalog, bus, clock, TTL),
                            eventos=lambda: [(topic, e.event_type, e.data) for topic, e in bus.published])
 
 

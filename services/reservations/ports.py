@@ -1,6 +1,7 @@
 """Puertos propios de Reservas. Los comunes (Clock...) están en `shared/`."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
@@ -8,28 +9,38 @@ from services.reservations.domain.model import Reservation, VehicleInfo
 from urbanmove_shared.envelope import Envelope
 
 
+@dataclass(frozen=True)
+class Takeover:
+    """Una reserva vencida que aún tiene el cerrojo del vehículo: `create` la caduca y ocupa el cerrojo a la vez."""
+    before: Reservation
+    after: Reservation  # `before` ya caducada
+    event: Envelope  # su `ReservationExpired`
+
+
 class ReservationRepository(Protocol):
     """Las lecturas por id ven siempre la última escritura (en DynamoDB, `ConsistentRead`)."""
 
     def get(self, reservation_id: str) -> Reservation | None: ...
 
-    def create(self, reservation: Reservation, event: Envelope) -> None:
-        """Guarda la reserva, ocupa el cerrojo del vehículo y guarda el evento, todo o nada.
+    def create(self, reservation: Reservation, event: Envelope, takeover: Takeover | None = None) -> Reservation:
+        """Guarda la reserva, ocupa el cerrojo del vehículo y guarda el evento, todo o nada. Devuelve lo guardado.
 
-        Lanza VehicleNotAvailable si el vehículo ya tiene una reserva activa, también si otra petición
-        lo ocupa a la vez: de dos reservas simultáneas solo gana una.
+        Con `takeover`, en la misma transacción caduca la reserva que tenía el cerrojo y guarda su evento.
+        Lanza VehicleNotAvailable si el cerrojo no está como se esperaba (otra reserva activa, u otra
+        petición que lo ocupa a la vez): de dos reservas simultáneas solo gana una.
         """
         ...
 
-    def update(self, before: Reservation, after: Reservation, event: Envelope | None) -> None:
-        """Guarda la transición y su evento. Si `after` ya no está activa, libera el cerrojo.
+    def holder(self, vehicle_id: str) -> Reservation | None:
+        """La reserva que tiene ocupado el cerrojo del vehículo, o None si está libre."""
+        ...
+
+    def update(self, before: Reservation, after: Reservation, event: Envelope | None,
+               ahora: datetime) -> Reservation:
+        """Guarda la transición y su evento. Si `after` ya no está activa, libera el cerrojo. Devuelve lo guardado.
 
         Lanza ConcurrentUpdate si la reserva guardada ya no es `before`.
         """
-        ...
-
-    def record_rejection(self, event: Envelope, ahora: datetime) -> None:
-        """Guarda solo el evento `ReservationRejected` (outbox), sin tocar ninguna reserva."""
         ...
 
     def list_by_user(self, user_ref: str, limit: int) -> list[Reservation]:

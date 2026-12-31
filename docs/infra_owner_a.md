@@ -106,6 +106,7 @@ Con `BACKEND=aws`, el servicio no arranca si falta un secreto, si es corto o si 
 | `AVAILABILITY_URL` | — | — | URL interna de Disponibilidad. Reservas la llama en cada reserva (`GET /availability/vehicles/{id}`) |
 | `ACCESS_TOKEN_TTL_SECONDS`, `REFRESH_TOKEN_TTL_SECONDS` | Opcionales (900 y 604800) | — | — |
 | `RESERVATION_TTL_SECONDS` | — | — | Opcional (60) |
+| `SNS_TOPIC_ARN_DOMAIN`, `SNS_TOPIC_ARN_INTERACTIONS`, `SNS_TOPIC_ARN_PLATFORM` | — | — | Los ARN de los tres temas. Reservas publica `ReservationRejected` directamente en `interactions`; el cliente SNS de `shared` pide los tres |
 
 `HOST` y `PORT` ya vienen en la imagen (`0.0.0.0`, `8000`).
 
@@ -115,7 +116,7 @@ En AWS Academy se usa `LabRole`, que ya los tiene. Fuera de Academy, el rol de l
 
 - **DynamoDB, sobre su tabla:** `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` y `dynamodb:ConditionCheckItem`. Todas las escrituras van en `TransactWriteItems`, pero IAM no tiene una acción con ese nombre: comprueba por separado cada operación de dentro de la transacción. Reservas necesita además `dynamodb:Query` sobre sus índices (`<ARN de la tabla>/index/*`).
 - **SQS, sobre su cola:** `sqs:GetQueueUrl`, `sqs:ReceiveMessage` y `sqs:DeleteMessage`.
-- **Nada de SNS:** los eventos salen por el outbox y `outbox-relay`, no desde el servicio.
+- **SNS:** Identidad y Perfiles no publican nada directamente: sus eventos salen por el outbox y `outbox-relay`. Reservas igual, salvo `ReservationRejected` (alto volumen, solo para el lake), que publica directamente: necesita `sns:Publish` sobre el tema `interactions`.
 
 ## ECS y balanceador
 
@@ -128,6 +129,15 @@ En AWS Academy se usa `LabRole`, que ya los tiene. Fuera de Academy, el rol de l
 - **Parada:** el servicio termina en menos de 30 s: hasta 20 para cerrar las conexiones y hasta 8 para parar el consumidor. Basta con el `stopTimeout` por defecto (30 s); no hay que bajarlo.
 - **Balanceador:** `idle_timeout` de 60 s (el de AWS por defecto). El servicio mantiene las conexiones 75 s, más que el balanceador, a propósito.
 - **Red:** Reservas tiene que poder llamar a Disponibilidad (`AVAILABILITY_URL`), y L1 a `POST /reservations/expire-due`. Ese endpoint no necesita token de usuario, pero sí el de servicio de L1: puede ir por el mismo balanceador.
+
+## Lambda L1 (`reservation-expiration`)
+
+Lo que necesita para llamar a Reservas:
+- **Programación:** EventBridge, cada minuto (`rate(1 minute)`).
+- **Llamada:** `POST <URL de Reservas>/reservations/expire-due`, sin cuerpo, con la cabecera `X-Service-Token`. Responde `{"expired": n}`; caduca como mucho 500 por llamada y el resto en la siguiente.
+- **Token:** lo firma `ServiceTokenSigner` de `shared/urbanmove_shared/service_token.py`, con `EXPIRATION_TOKEN_KEY` y el emisor `urbanmove-reservation-expiration`. Dura 60 s: se firma uno por llamada.
+- **Variables:** `EXPIRATION_TOKEN_KEY` (del mismo parámetro SSM que Reservas) y la URL de Reservas.
+- **Timeout:** 30 s bastan. Si una llamada falla, no hay que reintentarla: la siguiente, un minuto después, recoge lo pendiente.
 - **Copias:** se pueden lanzar varias de cada servicio. El estado está en DynamoDB, y la cola reparte los eventos entre ellas.
 
 ## CI

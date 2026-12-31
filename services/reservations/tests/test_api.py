@@ -48,8 +48,34 @@ def test_vehiculo_inexistente_404_y_no_disponible_409(client, auth, ctx):
 def test_disponibilidad_caida_503_con_retry_after(client, auth, ctx):
     ctx.catalog.error = AvailabilityUnavailable("caída")
     respuesta = reservar(client, auth)
-    assert respuesta.status_code == 503
+    assert respuesta.status_code == 503 and respuesta.json()["code"] == "availability_unavailable"
     assert respuesta.headers["Retry-After"] == "5"
+
+
+def test_un_error_inesperado_da_500_generico_con_el_correlation_id(ctx, auth):
+    ctx.catalog.error = RuntimeError("detalle interno")
+    client = TestClient(create_app(ctx.service, JwtTokenVerifier(CLAVE_JWT, ctx.clock),
+                                   ServiceTokenVerifier(CLAVE_L1, "x", ctx.clock)), raise_server_exceptions=False)
+    respuesta = reservar(client, auth)
+    assert respuesta.status_code == 500
+    assert respuesta.json() == {"detail": "error interno", "code": "internal_error"}
+    assert respuesta.headers["X-Correlation-ID"]
+
+
+def test_el_contrato_exige_el_token_de_l1_en_expire_due(client):
+    contrato = client.get("/openapi.json").json()
+    assert contrato["paths"]["/reservations/expire-due"]["post"]["security"] == [{"APIKeyHeader": []}]
+    assert contrato["components"]["securitySchemes"]["APIKeyHeader"] == {
+        "type": "apiKey", "in": "header", "name": "X-Service-Token"}
+
+
+def test_al_parar_la_app_se_cierra_lo_que_se_le_pasa(ctx):
+    cerrados = []
+    app = create_app(ctx.service, JwtTokenVerifier(CLAVE_JWT, ctx.clock),
+                     ServiceTokenVerifier(CLAVE_L1, "x", ctx.clock), al_parar=[lambda: cerrados.append(1)])
+    with TestClient(app):
+        assert cerrados == []
+    assert cerrados == [1]
 
 
 @pytest.mark.parametrize("cuerpo", [{}, {"vehicle_id": "no-es-uuid"}, {"vehicle_id": BICI, "extra": 1}])

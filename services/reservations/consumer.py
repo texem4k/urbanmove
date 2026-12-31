@@ -24,16 +24,26 @@ def handle(event: Envelope, service: ReservationService) -> None:
         logger.warning("evento de un origen no esperado: se ignora",
                        extra={"event_id": event.event_id, "event_type": event.event_type, "source": event.source})
         return
-    reservation_id = event.data.get("reservation_id")
-    if reservation_id is None:
+    if event.data.get("reservation_id") is None:
         return  # viaje sin reserva previa: no hay nada que completar
+    # Contrato con Viajes: con la reserva van el vehículo y el usuario del viaje, para comprobar que son los suyos.
+    reservation_id, vehicle_id = _uuid(event, "reservation_id"), _uuid(event, "vehicle_id")
+    user_ref = event.data.get("user_ref")
+    if not isinstance(user_ref, str) or not user_ref:
+        raise EnvelopeError("falta 'user_ref'")
+    service.complete(reservation_id, vehicle_id, user_ref)
+
+
+def _uuid(event: Envelope, campo: str) -> str:
+    """En forma canónica, como se guardan: si no, la comparación con la reserva fallaría."""
+    valor = event.data.get(campo)
     try:
-        canonico = isinstance(reservation_id, str) and str(uuid.UUID(reservation_id)) == reservation_id
+        canonico = isinstance(valor, str) and str(uuid.UUID(valor)) == valor
     except ValueError:
         canonico = False
     if not canonico:
-        raise EnvelopeError("'reservation_id' no es un UUID")
-    service.complete(reservation_id)
+        raise EnvelopeError(f"'{campo}' falta o no es un UUID")
+    return valor
 
 
 def handler(service: ReservationService) -> Handler:

@@ -34,7 +34,7 @@ class ReservationNotActive(ReservationError):
 
 
 class ReservationExpired(ReservationError):
-    """Pasó su plazo: L1 la marcará como caducada en menos de un minuto."""
+    """Pasó su plazo. Aún puede constar como activa hasta que L1 (o una reserva nueva del vehículo) la caduque."""
     code = "reservation_expired"
 
 
