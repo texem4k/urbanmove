@@ -1,6 +1,8 @@
 # Perfiles
 
-Nombre, correo y teléfono de los usuarios. Es el único servicio con datos personales: los demás, y todos los eventos, usan el seudónimo `user_ref`.
+Gestiona los datos personales del usuario (nombre, correo y teléfono), su validación y la baja lógica. Comprueba los tokens, pero no los emite ni controla sesiones. Para cambiar el correo, pide la reserva a [Identidad](../identity/README.md).
+
+Es el único servicio con datos personales: los demás, y todos los eventos, usan el seudónimo `user_ref`.
 
 ## API
 

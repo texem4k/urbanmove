@@ -1,6 +1,6 @@
 # Identidad
 
-Cuentas, contraseñas, roles y tokens. No guarda datos personales: del correo solo conserva un HMAC. Los datos personales están en [Perfiles](../profiles/README.md).
+Gestiona el registro, el login, las sesiones y los tokens. Asigna uno de tres roles (usuario, mantenimiento y administración) y es dueña del correo con el que se entra. No guarda datos personales en claro: del correo solo conserva un HMAC. Los datos personales están en [Perfiles](../profiles/README.md).
 
 ## API
 
