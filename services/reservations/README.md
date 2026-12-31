@@ -1,0 +1,133 @@
+# Reservas
+
+Gestiona las reservas de vehículos: crearlas, confirmarlas, cancelarlas y caducarlas. Impide que dos personas reserven el mismo vehículo a la vez. Para saber si un vehículo está disponible, y de qué tipo y zona es, pregunta a Disponibilidad. Solo conoce a los usuarios por su seudónimo (`user_ref`), que saca del token.
+
+## Estados
+
+`PENDING → CONFIRMED → COMPLETED`, y `CANCELLED` o `EXPIRED` desde `PENDING` o `CONFIRMED` (plan §3.2).
+
+- **Plazo:** una reserva `PENDING` caduca `RESERVATION_TTL_SECONDS` después de crearse (60 s por defecto, el de la demo). Al confirmarla, el plazo vuelve a empezar: es el tiempo para llegar al vehículo. Las dos caducan, así que ningún vehículo queda bloqueado para siempre.
+- **Pasado el plazo**, la reserva ya no admite acciones del usuario (`reservation_expired`), aunque la Lambda L1 aún no la haya marcado como `EXPIRED`. L1 llama a `POST /reservations/expire-due` cada minuto.
+- **`COMPLETED`** llega con el evento `RideStarted` de Viajes. No mira el plazo: el evento puede llegar después de que venza.
+
+## API
+
+Documentación interactiva en `/docs` con el servicio arrancado. Todo, salvo `/health` y `expire-due`, necesita el token de acceso de [Identidad](../identity/README.md).
+
+| Endpoint | Para qué | Quién puede |
+| :--- | :--- | :--- |
+| `POST /reservations` | Reservar un vehículo (`{"vehicle_id": ...}`) | Solo `user` |
+| `GET /reservations` | Las reservas propias, las más recientes primero (`?limit=`, de 1 a 50) | Cualquier usuario, solo las suyas |
+| `GET /reservations/{id}` | Leer una reserva | Quien la hizo |
+| `POST /reservations/{id}/confirm` | Confirmar una reserva `PENDING` | Quien la hizo |
+| `DELETE /reservations/{id}` | Cancelar una reserva activa. Repetirla no falla | Quien la hizo |
+| `POST /reservations/expire-due` | Caducar las reservas vencidas, como mucho 100 por llamada | Solo L1, con su token de servicio en `X-Service-Token` |
+| `GET /health` | Comprobar que el servicio responde. 503 si el consumidor de eventos no funciona | Cualquiera |
+
+La reserva de otra persona responde 404, no 403: así no se revela que existe.
+
+### Errores
+
+Todos tienen la forma `{"detail": ..., "code": ...}`. Los clientes deben decidir con `code`, no con el texto.
+
+| Estado | `code` | Qué hacer |
+| :--- | :--- | :--- |
+| 401 | `invalid_token` | Renovar el token o volver a iniciar sesión |
+| 401 | `invalid_service_token` | Solo en `expire-due`: L1 y Reservas no tienen la misma `EXPIRATION_TOKEN_KEY` |
+| 403 | `forbidden` | Solo los usuarios finales pueden reservar |
+| 404 | `reservation_not_found` | No existe o es de otra persona |
+| 404 | `vehicle_not_found` | El vehículo no existe en Disponibilidad |
+| 409 | `vehicle_not_available` | No está disponible, no está aparcado o alguien lo reservó antes. Elegir otro |
+| 409 | `reservation_not_active` | La reserva ya terminó o no está en el estado que pide la acción |
+| 409 | `reservation_expired` | Pasó el plazo. Hacer otra reserva |
+| 409 | `concurrent_update` | Repetir la petición: la reserva no ha cambiado |
+| 422 | `invalid_request` | Corregir la petición |
+| 500 | `internal_error` | Fallo del servicio: buscar el `X-Correlation-ID` en los logs |
+| 503 | `availability_unavailable` | Disponibilidad no responde. Repetir pasados los segundos de `Retry-After`: no se ha reservado nada |
+
+## Eventos
+
+Todos llevan `reservation_id`, `vehicle_id`, `vehicle_type`, `zone_id` y `user_ref` (plan §3.3: la analítica no consulta tablas operacionales). Los de una reserva activa llevan además `expires_at`.
+
+| Evento | Sentido | Topic | Cuándo |
+| :--- | :--- | :--- | :--- |
+| `VehicleReserved` | Emite | `domain` | Al crear. Disponibilidad pasa el vehículo a `RESERVED` |
+| `ReservationConfirmed` | Emite | `domain` | Al confirmar. Disponibilidad no cambia nada: solo va al lake |
+| `ReservationCancelled` | Emite | `domain` | Al cancelar. El vehículo vuelve a `AVAILABLE` |
+| `ReservationExpired` | Emite | `domain` | Al caducar. El vehículo vuelve a `AVAILABLE` |
+| `ReservationRejected` | Emite | `interactions` | Al rechazar una reserva: `vehicle_id`, `vehicle_type`, `zone_id`, `vehicle_state` y `reason` (`vehicle_not_available` o `already_reserved`). **Sin `user_ref`**: es demanda no atendida, para la analítica (plan §9) |
+| `RideStarted` | Consume | — | Si trae `reservation_id`, la reserva confirmada pasa a `COMPLETED` y libera el cerrojo. Sin `reservation_id` es un viaje sin reserva previa y se ignora |
+
+Completar no emite evento: `RideStarted` ya pasa el vehículo a `IN_USE`. Solo se aceptan eventos de Viajes (`source` = `rides`); los demás se descartan con un aviso en el log. Todo es idempotente: SQS puede entregar un evento dos veces.
+
+## Relación con Disponibilidad
+
+Cada reserva pregunta a Disponibilidad (`GET /availability/vehicles/{id}`) por el estado, el tipo y la zona del vehículo. Es una **llamada síncrona que el plan (§2) no contempla**, decidida a propósito: así Reservas siempre ve el estado actual sin mantener una copia. El coste es que, si Disponibilidad está caída, no se puede reservar (503). Timeout de 2 s y como mucho 10 llamadas a la vez, para que, si se cuelga, el resto de Reservas siga respondiendo.
+
+Disponibilidad puede ir unos instantes por detrás de Reservas (se entera de las reservas por eventos). Por eso la protección real contra la doble reserva es el cerrojo propio: si Disponibilidad dice `AVAILABLE` pero el cerrojo está ocupado, gana el cerrojo.
+
+## Doble reserva
+
+Plan §3.3: la reserva y el cerrojo `LOCK#<vehicle_id>` se escriben en la misma transacción, con la condición de que el cerrojo esté libre. De dos peticiones simultáneas, una gana y la otra recibe 409. Lo prueba `test_dos_reservas_simultaneas_del_mismo_vehiculo_solo_gana_una`, en `tests/test_table_repository.py`.
+
+**No se borra nada:** al cerrar una reserva, el cerrojo pasa a `RELEASED`, y la siguiente reserva del vehículo lo reutiliza con la condición de que siga `RELEASED`.
+
+## Persistencia
+
+Tabla `<RESOURCE_PREFIX>reservations`, como las demás (`docs/how_to_use.md`), **con dos índices globales**. Lo que B necesita para crearla está en `docs/infra_owner_a.md`.
+
+| Elemento | `PK` | `SK` | Atributos |
+| :--- | :--- | :--- | :--- |
+| Reserva | `RESERVATION#<id>` | `RESERVATION` | `reservation_id`, `user_ref`, `vehicle_id`, `vehicle_type`, `zone_id`, `status`, `created_at`, `expires_at`, `confirmed_at` y `ended_at` (solo cuando tienen valor), `version` |
+| Cerrojo | `LOCK#<vehicle_id>` | `LOCK` | `reservation_id`, `status` (`ACTIVE` o `RELEASED`) |
+| Evento | `OUTBOX#<event_id>` | `EVENT` | El formato de `shared/urbanmove_shared/outbox.py` |
+
+| Índice | Clave | Para qué |
+| :--- | :--- | :--- |
+| `reservations-by-user` | `user_ref` + `created_at` | «Mis reservas» |
+| `reservations-by-status` | `status` + `expires_at` | Encontrar las vencidas sin recorrer la tabla |
+
+Solo las reservas tienen esos atributos, así que los índices no contienen nada más. Las fechas van en UTC con microsegundos fijos, para que ordenarlas como texto sea ordenarlas por fecha. Las consultas usan `query` de la tabla de `shared` (`urbanmove_shared.transactions`), que en DynamoDB es una `Query` sobre el índice y en memoria recorre los elementos. Los índices de DynamoDB se actualizan unos instantes después de cada escritura: `expire-due` vuelve a leer cada reserva antes de caducarla.
+
+## Configuración
+
+| Variable | Obligatoria | Valor por defecto |
+| :--- | :--- | :--- |
+| `BACKEND` | Sí | — (`memory` o `aws`) |
+| `AVAILABILITY_URL` | Sí | — |
+| `JWT_SIGNING_KEY` | Sí | — La misma que Identidad. Mínimo 32 bytes |
+| `EXPIRATION_TOKEN_KEY` | Sí | — La misma que L1 y distinta de `JWT_SIGNING_KEY`. Con ella L1 se identifica al llamar a `expire-due` |
+| `RESERVATION_TTL_SECONDS` | No | `60` |
+| `HOST`, `PORT` | No | `127.0.0.1`, `8000`. La imagen ya trae `HOST=0.0.0.0` |
+
+Las comunes (`RESOURCE_PREFIX`, `AWS_REGION`, `LOG_LEVEL`...) están en `shared/urbanmove_shared/config.py`. Con `aws`, las claves se rechazan si son los valores públicos de `.env.example`.
+
+**Token de L1:** lo firma y lo verifica `shared/urbanmove_shared/service_token.py`, con el emisor `urbanmove-reservation-expiration` (`EXPIRATION_ISSUER` en `main.py`). Dura 60 s; se firma uno por llamada.
+
+## Arrancar y probar
+
+Desde la raíz del repo, con Disponibilidad arrancada:
+
+```
+.venv/bin/pip install --no-deps -r services/reservations/requirements.lock && .venv/bin/pip install -e "shared[test]"
+export BACKEND=memory JWT_SIGNING_KEY=clave-solo-para-desarrollo-local-123 EXPIRATION_TOKEN_KEY=expiracion-local-para-pruebas-1234
+PORT=8002 AVAILABILITY_URL=http://localhost:8003 .venv/bin/python -m services.reservations.main
+.venv/bin/python -m pytest services/reservations
+```
+
+Imagen (desde la raíz; `--format docker` para que conserve el `HEALTHCHECK`):
+
+```
+podman build --format docker -f services/reservations/Dockerfile -t urbanmove-reservations .
+```
+
+El contrato de la API se exporta a `contracts/openapi/reservations.json` con `tools/ci/export_openapi.py`; la CI comprueba que esté al día.
+
+## Limitaciones conocidas
+
+- **Viaje sin reserva** (plan §3.3): Viajes pedirá a Reservas una reserva ya confirmada. Se diseña con Viajes.
+- **Carrera con la caducidad:** si L1 caduca una reserva justo antes de que llegue su `RideStarted`, la reserva no se completa (queda en el log). Lo resuelve el diseño de Viajes, que pedirá la reserva a Reservas antes de empezar el viaje.
+- **«Mis reservas» puede ir unos instantes por detrás** (`GET /reservations`): sale de un índice, que DynamoDB actualiza después de cada escritura. Justo después de confirmar, la lista aún puede mostrar la reserva como `PENDING`. `GET /reservations/{id}` siempre está al día: la app debe usar esa respuesta, o la de la propia acción, para mostrar el estado.
+- **Particiones calientes en `reservations-by-status`:** su clave solo tiene unos pocos valores, así que todas las reservas activas caen en dos particiones del índice. DynamoDB admite unas 1.000 escrituras por segundo en cada una; si el índice se satura, frena también las escrituras de la tabla. A la escala del proyecto no se llega. Si hiciera falta, se repartiría la clave (`PENDING#0`…`PENDING#9`) y `expire-due` consultaría cada parte.
+- **Sin límite de reservas por usuario:** una persona puede reservar varios vehículos a la vez.
+- `GET /availability/vehicles/{id}` no exige autenticación. Es de Disponibilidad (B).
