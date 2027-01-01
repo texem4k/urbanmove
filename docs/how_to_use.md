@@ -40,6 +40,40 @@ Los de `interactions` (`AvailabilitySearched`, `VehicleTelemetryReceived`, `Rese
 - Permisos: `sns:Publish` en los tres tópicos y lectura del stream.
 - Métricas: `OutboxPublished`, `OutboxPublishFailed`, `OutboxPoisoned` (ítem corrupto omitido).
 
+### Deduplicar eventos con `process_once`
+`process_once(processed, evento, funcion)` ejecuta la función una sola vez por `event_id`. `processed` sale de `build_processed_events(settings, nombre_tabla, lease_segundos)`.
+- **Devuelve `False`** si el evento ya estaba hecho: se puede confirmar.
+- **Lanza `EventInProgress`** si está a medias en otro proceso: no hay que confirmarlo. Si ese proceso ha muerto, la cola lo volverá a entregar.
+- **`lease_segundos`** debe ser mayor que lo que tarda en procesarse un lote y menor que el visibility timeout de la cola.
+- **Una tabla por consumidor.** Solo se mira el `event_id`: si dos servicios compartieran tabla, el primero en procesar un evento haría que el otro se lo saltara.
+- **La función debe poder repetirse sin daño.** Si el proceso muere después de hacer el trabajo y antes de marcar el evento como hecho, se ejecutará otra vez.
+
+### Lambda `maintenance-detector` (L2)
+Lee avisos de SQS y pide la orden a Mantenimiento con `POST /maintenance/orders`. Si el vehículo ya tiene una abierta, Mantenimiento responde 200 y atiende el aviso al acabarla. Si el aviso no aporta nada nuevo, responde 409 `order_already_open` y L2 lo da por atendido.
+
+| Evento | Qué hace |
+| :--- | :--- |
+| `VehicleBatteryLow` | Orden `LOW_BATTERY` |
+| `VehicleUsageThresholdReached` | Orden `REVIEW_DUE` |
+| `IncidentReported` con `BREAKDOWN`, `VANDALISM` o `BLOCKED` | Orden `BREAKDOWN` |
+| `IncidentReported` con `MISSING` | Solo log y métrica: no hay vehículo que reparar |
+| Cualquier otro | Lo confirma sin hacer nada |
+
+- **Datos que necesita:** `vehicle_id` (UUID), `vehicle_type` (`bike` o `scooter`) y `zone_id` (UUID); las incidencias, además, `incident_id` e `incident_type`.
+- **Urgencia:** atiende cada lote en el orden avería, batería baja y revisión.
+- **Fallos:** solo vuelven a la cola los mensajes que fallan; los que no se pueden arreglar acaban en la DLQ. Si Mantenimiento no responde, vuelve todo lo pendiente del lote.
+- **Métricas:** `MaintenanceOrderOpened`, `MaintenanceNoticeRecorded`, `MissingVehicleReported`, `MaintenanceDetectionFailed`. `MaintenanceNoticeRecorded` cuenta los avisos que quedan pendientes en una orden ya abierta. Los repetidos no cuentan en ninguna: solo se ven en el log.
+
+#### Pendiente
+Falta `handler.py`, que conecta la configuración y el token. L2 se identificará con un token de servicio (`urbanmove_shared/service_token.py`, de la rama de Reservas), firmado con una clave que solo tendrán ella y Mantenimiento.
+
+#### Datos para el Terraform
+- Cola SQS suscrita al tópico `domain`, con un filtro para esos tres eventos, y su DLQ.
+- `maxReceiveCount = 5` en la cola. Si Mantenimiento está caído más de unos 20 minutos (5 × 240 s), los avisos acaban en la DLQ y hay que reprocesarlos.
+- Event source mapping con `ReportBatchItemFailures` y lotes de 5 mensajes.
+- Timeout de la Lambda de 40 s y visibility timeout de la cola de 240 s: cada aviso hace una llamada con un límite de 3 s. El alquiler de `process_once` será de 60 s, entre los dos.
+- Tabla de eventos procesados: `PK`/`SK` de tipo texto y TTL sobre `ttl`. Sin Streams.
+
 ### Autenticación y middleware de los servicios
 Cada servicio valida el token de Identidad en local con las piezas de `shared`; no hay que copiarlas. Requieren `pip install -e "shared[web]"`.
 ```python
