@@ -6,6 +6,8 @@ from __future__ import annotations
 import io
 from typing import BinaryIO
 
+from urbanmove_shared.ports import RAW_PREFIX
+
 _BUFFER = 64 * 1024  # pequeño a propósito: en tests se ven varias lecturas por rangos
 
 
@@ -56,8 +58,10 @@ class InMemoryObjectStore:
         self._d: dict[str, bytes] = {}  # Replica S3, {key: contenido}
         self._overwrite = overwrite
 
-    def put(self, key: str, content: bytes, content_type: str | None = None) -> None:
-        if key in self._d and not self._overwrite:
+    def put(self, key: str, content: bytes, content_type: str | None = None,
+            *, overwrite: bool = False) -> None:
+        replaceable = (overwrite or self._overwrite) and not key.startswith(RAW_PREFIX)
+        if key in self._d and not replaceable:
             raise FileExistsError(key)
         self._d[key] = bytes(content)
 
