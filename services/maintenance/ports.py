@@ -25,6 +25,14 @@ class MaintenanceRepository(Protocol):
         """
         ...
 
+    def replace_order(self, closed: Order, previous: Order, replacement: Order, events: list[Envelope]) -> None:
+        """Cierra una orden y abre la que la sustituye, con sus eventos, de forma atómica.
+
+        `closed` es la orden ya cerrada y `previous`, la misma antes de cerrarla. El vehículo no queda libre en
+        ningún momento: pasa de una orden a la otra. Lanza ConcurrentUpdate en los mismos casos que `save_transition`.
+        """
+        ...
+
     def find_order(self, order_id: str) -> Order | None:
         """Ve siempre la última escritura."""
         ...

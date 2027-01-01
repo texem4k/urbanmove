@@ -105,6 +105,8 @@ class OrderResponse(BaseModel):
     withdrawn_by: str | None
     completed_by: str | None
     returned_by: str | None
+    previous_order_id: str | None = Field(description="La orden a la que sustituye, si nació de otra.")
+    next_order_id: str | None = Field(description="La orden que la sustituye; solo en REPLACED.")
     task: TaskResponse | None = Field(description="null hasta `start-task`.")
 
 
@@ -226,11 +228,12 @@ def create_app(service: MaintenanceService, tokens: TokenVerifier) -> FastAPI:
         return transicion("tarea empezada",
                           service.start_task(actor, order_id, body.description if body else None))
 
-    @app.post("/maintenance/orders/{order_id}/switch-to-repair", responses=acciones)
+    @app.post("/maintenance/orders/{order_id}/switch-to-repair", status_code=201, responses=acciones)
     def switch_to_repair(order_id: str, actor: ActorActual, body: TaskStart | None = None) -> OrderResponse:
-        """Cambia la recarga o la revisión por una reparación, si al verificar el vehículo ha aparecido una avería.
-        La orden debe estar en IN_PROGRESS y con la última verificación en FAILED."""
-        return transicion("la tarea pasa a reparación",
+        """Cierra la orden de recarga o revisión (REPLACED) y abre otra con la reparación ya empezada, si al verificar
+        el vehículo ha aparecido una avería. Devuelve la nueva. La orden debe estar en IN_PROGRESS y con la última
+        verificación en FAILED."""
+        return transicion("orden sustituida por una de reparación",
                           service.switch_to_repair(actor, order_id, body.description if body else None))
 
     @app.post("/maintenance/orders/{order_id}/complete", responses=acciones)
