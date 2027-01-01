@@ -1,0 +1,100 @@
+# Tests, contratos e imágenes en cada PR y en main. Sin AWS: todo en memoria o con moto.
+# El despliegue (Terraform, con los secretos de GitHub) es otro workflow, de B.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:  # un push nuevo cancela la ejecución anterior de la misma rama
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  baterias:
+    # Cada carpeta con tests es una batería: así una nueva entra sola en la CI.
+    runs-on: ubuntu-latest
+    outputs:
+      lista: ${{ steps.buscar.outputs.lista }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: buscar
+        run: |
+          lista=$(for d in shared services/* lambdas/*; do
+                    [ -n "$(find "$d/tests" -name 'test_*.py' 2>/dev/null)" ] && echo "$d"
+                  done | jq -R . | jq -sc .)
+          echo "lista=$lista" >> "$GITHUB_OUTPUT"
+
+  tests:
+    # Un entorno por batería: si a un servicio le falta una dependencia, no la tapa la de otro.
+    needs: baterias
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: ${{ fromJson(needs.baterias.outputs.lista) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"  # la de las imágenes
+          cache: pip
+          cache-dependency-path: |
+            shared/pyproject.toml
+            services/*/requirements*.*
+      - name: Dependencias
+        run: |
+          python -m pip install --upgrade pip
+          dir="${{ matrix.dir }}"
+          if [ -f "$dir/requirements.lock" ]; then
+            # Las mismas versiones que la imagen; luego, lo que solo necesitan los tests.
+            pip install --no-deps -r "$dir/requirements.lock"
+            [ -f "$dir/requirements-test.txt" ] && pip install --no-deps -r "$dir/requirements-test.txt"
+            pip install -e "shared[test]"
+          else
+            pip install -e "shared[test,web,aws]"  # servicios sin requirements propios
+          fi
+      - name: Tests
+        run: python -m pytest -q -p no:cacheprovider "${{ matrix.dir }}"  # sin tests, pytest da 5: falla
+
+  contratos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-deps -r services/identity/requirements.lock -r services/profiles/requirements.lock \
+            -r services/reservations/requirements.lock
+          pip install --no-deps -e shared
+      - name: Contratos OpenAPI al día
+        run: python tools/ci/export_openapi.py --check
+
+  imagenes:
+    # Construye cada imagen y crea la app dentro: comprueba que no le falta nada de lo que usa.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        servicio: [identity, profiles, reservations]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construir
+        run: docker build -f "services/${{ matrix.servicio }}/Dockerfile" -t "urbanmove-${{ matrix.servicio }}:ci" .
+      - name: Crear la app dentro de la imagen
+        run: |
+          docker run --rm -e BACKEND=memory -e JWT_SIGNING_KEY="$(openssl rand -hex 32)" \
+            -e SERVICE_TOKEN_KEY="$(openssl rand -hex 32)" -e IDENTITY_URL=http://identity \
+            -e EXPIRATION_TOKEN_KEY="$(openssl rand -hex 32)" -e AVAILABILITY_URL=http://availability \
+            "urbanmove-${{ matrix.servicio }}:ci" \
+            python -c "from services.${{ matrix.servicio }}.main import build_app; build_app()"

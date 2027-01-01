@@ -7,8 +7,8 @@
 help:
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
 
-test: ## Tests sin AWS
-	@echo "TODO: test"
+test: ## Tests sin AWS (cada batería por separado)
+	@PYTHON=$$([ -x .venv/bin/python ] && echo .venv/bin/python || echo python) tools/ci/run_tests.sh
 
 infra-data: ## Stack persistente (DynamoDB, SNS, SQS, S3, SSM)
 	@echo "TODO: infra-data"

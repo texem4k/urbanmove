@@ -80,3 +80,27 @@ def test_aws_max_retries():
     assert Settings.from_env({"AWS_MAX_RETRIES": "0"}).aws_max_retries == 0
     with pytest.raises(ConfigError):
         Settings.from_env({"AWS_MAX_RETRIES": "-1"})
+
+
+def test_env_secret():
+    from urbanmove_shared.config import SECRETOS_DE_EJEMPLO, env_secret
+    bueno, ejemplo = "s" * 32, sorted(SECRETOS_DE_EJEMPLO)[0]
+    assert env_secret({"K": f" {bueno} "}, "K", "aws") == bueno
+    assert env_secret({}, "K", "memory") is None
+    assert env_secret({"K": ejemplo}, "K", "memory") == ejemplo  # en local sí vale
+    for env, backend, obligatorio in (({}, "aws", False), ({}, "memory", True), ({"K": "corta"}, "memory", False),
+                                      ({"K": ejemplo}, "aws", False)):
+        with pytest.raises(ConfigError) as error:
+            env_secret(env, "K", backend, obligatorio)
+        assert "corta" not in str(error.value) and ejemplo not in str(error.value)
+
+
+def test_todos_los_secretos_de_env_example_se_rechazan_en_aws():
+    """Una clave nueva en .env.example que no se añada a SECRETOS_DE_EJEMPLO se aceptaría en AWS."""
+    from pathlib import Path
+
+    from urbanmove_shared.config import SECRETOS_DE_EJEMPLO
+    lineas = (Path(__file__).resolve().parents[2] / ".env.example").read_text(encoding="utf-8").splitlines()
+    claves = {valor for nombre, _, valor in (linea.partition("=") for linea in lineas)
+              if nombre.endswith("_KEY") and valor}
+    assert claves and claves <= SECRETOS_DE_EJEMPLO

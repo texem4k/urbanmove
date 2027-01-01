@@ -61,15 +61,15 @@ def build_dynamodb_client(settings: Settings):
 
 
 def build_consumer(settings: Settings, queue: str) -> EventConsumer:
+    """`queue`: el nombre sin prefijo (p. ej. "identity"); la cola es `<RESOURCE_PREFIX><queue>`."""
+    if not queue:
+        raise ConfigError("Falta el nombre de la cola")
     if settings.backend == "memory":
         return _memory_bus()
-
-    #Se requiere los adapters SQS finales de AWS
-
-    #from .aws.sqs_consumer import SqsConsumer
-    #sqs = _boto_client(settings, "sqs")
-    #url = sqs.get_queue_url(QueueName=f"{settings.resource_prefix}{queue}")["QueueUrl"]
-    #return SqsConsumer(sqs, url)
+    from .aws.sqs_consumer import SqsConsumer
+    sqs = _boto_client(settings, "sqs")
+    url = sqs.get_queue_url(QueueName=f"{settings.resource_prefix}{queue}")["QueueUrl"]
+    return SqsConsumer(sqs, url)
 
 
 def build_publisher(settings: Settings) -> EventPublisher:
@@ -123,11 +123,8 @@ def build_object_store(settings: Settings) -> ObjectStore:
         return _MEMORY_STORE
     if not settings.data_bucket:
         raise ConfigError("Falta la variable de entorno obligatoria DATA_BUCKET")
-
-    #Se requiere los adapters S3 finales de AWS
-
-    #from .aws.s3_store import S3Store
-    #return S3Store(_boto_client(settings, "s3"), settings.data_bucket)
+    from .aws.s3_store import S3Store
+    return S3Store(_boto_client(settings, "s3"), settings.data_bucket)
 
 
 def build_clock(settings: Settings) -> Clock:

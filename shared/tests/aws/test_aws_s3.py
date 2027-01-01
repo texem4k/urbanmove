@@ -6,8 +6,10 @@ import pytest
 from botocore.exceptions import ClientError
 
 pytest.importorskip("urbanmove_shared.adapters.aws.s3_store")
+from urbanmove_shared.adapters import factory  # noqa: E402
 from urbanmove_shared.adapters.aws.s3_store import S3Store, _S3RangeReader  # noqa: E402
 from urbanmove_shared.adapters.formats import iter_batches  # noqa: E402
+from urbanmove_shared.config import ConfigError, Settings  # noqa: E402
 from urbanmove_shared.ports import ObjectStore, StreamingObjectStore  # noqa: E402
 
 
@@ -85,3 +87,33 @@ def test_formatos_sobre_s3(s3):
     s3.put("t.jsonl.gz", gzip.compress(b'{"n": 1}\n{"n": 2}\n'))
     assert [r for b in iter_batches(s3, "t.csv") for r in b] == [{"id": "1", "nota": "ab"}]
     assert [len(b) for b in iter_batches(s3, "t.jsonl.gz", batch_size=1)] == [1, 1]
+
+
+@pytest.mark.parametrize("key", ["trusted/x", "curated/x"])
+def test_overwrite_rehace_lo_derivado(s3, key):
+    s3.put(key, b"1")
+    s3.put(key, b"2", overwrite=True)
+    assert s3.get(key) == b"2"
+    with pytest.raises(FileExistsError):  # sin pedirlo, sigue protegido
+        s3.put(key, b"3")
+
+
+def test_raw_solo_admite_anadir(s3):
+    s3.put("raw/x", b"1", overwrite=True)  # clave nueva: se añade
+    with pytest.raises(FileExistsError):
+        s3.put("raw/x", b"2", overwrite=True)
+    assert s3.get("raw/x") == b"1"
+
+
+def test_factory_construye_el_store_de_aws(monkeypatch):
+    cliente = FakeS3()
+    monkeypatch.setattr(factory, "_boto_client", lambda settings, servicio: cliente)
+    store = factory.build_object_store(Settings.from_env({"BACKEND": "aws", "DATA_BUCKET": "b"}))
+    assert isinstance(store, S3Store)
+    store.put("trusted/x", b"1")
+    assert cliente.objs == {"trusted/x": b"1"}
+
+
+def test_factory_exige_bucket_en_aws():
+    with pytest.raises(ConfigError, match="DATA_BUCKET"):
+        factory.build_object_store(Settings.from_env({"BACKEND": "aws"}))

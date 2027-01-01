@@ -22,6 +22,7 @@ Operaciones disponibles: `Put`, `Update` (con `expect` para validar el estado ac
 
 - **Obtener la tabla:** `build_transactional_table(settings, nombre_tabla)` de `shared/urbanmove_shared/adapters/factory.py`. Con `BACKEND=memory` devuelve una `InMemoryTransactionalTable` por nombre que publica su outbox en el bus de la factory (lo que en AWS hacen Streams + `outbox-relay`); con `BACKEND=aws`, `DynamoTransactionalTable`. En tests se puede crear `InMemoryTransactionalTable()` directamente; con `publisher=` publica el outbox al confirmar, sin él los eventos solo quedan en la tabla.
 - **Leer:** `tabla.get(pk, sk)` devuelve el ítem o `None`. Es una lectura consistente (ve siempre la última escritura) y devuelve una copia con valores `str`/`int`, nunca `Decimal`.
+- **Consultar:** `tabla.query((atributo, valor), atributo_orden, index=..., up_to=..., limit=..., descending=...)` devuelve los ítems con ese valor, ordenados. Sin `index`, sobre la tabla base (`("PK", valor)` y `"SK"`), con lectura consistente. Con `index`, sobre ese índice global, que DynamoDB actualiza unos instantes después de cada escritura: si vas a cambiar algo de lo leído, vuelve a leerlo con `get`. En memoria recorre los ítems, así que funciona igual sin crear índices. Ejemplo: `services/reservations/adapters/table_repository.py`.
 - **Solo `str` e `int`.** Ni `None`, ni `bool`, ni `float`, ni listas o dicts: guarda fechas en ISO 8601 y estructuras como texto JSON. La tabla en memoria rechaza otros tipos con `ValueError`: DynamoDB los guardaría con otro tipo (`bool`, `NULL`, números como `Decimal`) y lo leído ya no sería igual a lo escrito.
 
 #### Reglas para los consumidores (orden)
@@ -85,3 +86,16 @@ app.add_middleware(CorrelationId)              # el último añadido es el más 
 - Qué puede hacer cada rol lo decide cada servicio, no `shared`.
 - `CorrelationId` llama a `set_correlation_id` al empezar cada petición. Desde ahí, los logs y `new_event` usan ese id sin pasárselo.
 - Ejemplo completo: `services/maintenance/api.py`.
+
+### Consumir eventos en un servicio
+Cada servicio escribe solo `handle(envelope)`, que traduce el evento a su dominio. El bucle común está en `shared/urbanmove_shared/consumer_loop.py`:
+```python
+consumer = build_consumer(settings, "identity")    # cola <RESOURCE_PREFIX>identity; en memoria, el bus de la factory
+worker = ConsumerWorker(consumer, lambda e: handle(e, service))
+worker.start()   # al arrancar la app (lifespan de FastAPI)
+worker.stop()    # al pararla
+```
+- Un evento que falla no se confirma: SQS lo reintenta y, si sigue fallando, acaba en la DLQ. Los demás del lote siguen.
+- La entrega es at-least-once: `handle` debe dar el mismo resultado si un evento llega dos veces, o usar `process_once`.
+- `stop` espera como mucho 8 s, aunque una lectura larga de SQS dure hasta 20: lo leído y no confirmado vuelve a la cola, así que no se pierde.
+- Ejemplo completo: `services/identity/main.py`.

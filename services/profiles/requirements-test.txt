@@ -1,0 +1,3 @@
+# Solo para los tests: test_with_identity.py arranca Identidad de verdad junto a Perfiles.
+# No va en la imagen de Perfiles.
+-r ../identity/requirements.lock

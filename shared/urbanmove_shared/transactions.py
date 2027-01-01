@@ -62,6 +62,21 @@ class TransactionalTable(Protocol):
         (str/int, nunca `Decimal`). Modificar el dict devuelto no cambia la tabla."""
         ...
 
+    def query(self, key: tuple[str, str | int], sort_key: str, *, index: str | None = None,
+              up_to: str | int | None = None, limit: int = 100, descending: bool = False) -> list[dict[str, Any]]:
+        """Ítems cuyo atributo `key[0]` vale `key[1]`, ordenados por `sort_key`; como mucho `limit`.
+
+        - `index`: el índice global de DynamoDB cuya clave es (`key[0]`, `sort_key`). Sin él, la tabla
+          base: entonces `key[0]` es "PK" y `sort_key` "SK".
+        - `up_to`: solo los ítems con `sort_key` <= `up_to`.
+        - Solo cuentan los ítems que tienen los dos atributos, como en un índice de DynamoDB.
+
+        Sobre la tabla base, la lectura es consistente. Sobre un índice, no: DynamoDB los actualiza unos
+        instantes después de cada escritura, así que quien vaya a cambiar algo debe volver a leerlo con `get`.
+        Los valores, como en `get`.
+        """
+        ...
+
 
 def key_of(op: Operation) -> tuple[str, str]:
     if isinstance(op, Put):

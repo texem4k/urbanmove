@@ -13,6 +13,8 @@ from typing import BinaryIO
 
 from botocore.exceptions import ClientError
 
+from urbanmove_shared.ports import RAW_PREFIX
+
 _PARQUET_BUFFER = 8 * 1024 * 1024
 
 
@@ -59,12 +61,14 @@ class S3Store:
     def __init__(self, client, bucket: str) -> None:
         self._s3, self._bucket = client, bucket
 
-    def put(self, key: str, content: bytes, content_type: str | None = None) -> None:
+    def put(self, key: str, content: bytes, content_type: str | None = None,
+            *, overwrite: bool = False) -> None:
         extra = {"ContentType": content_type} if content_type else {}
+        if not overwrite or key.startswith(RAW_PREFIX):
+            # S3 rechaza (412) la escritura si la clave ya existe, igual que el store en memoria.
+            extra["IfNoneMatch"] = "*"
         try:
-            # IfNoneMatch="*": S3 rechaza (412) la escritura si la clave ya existe,
-            # igual que el store en memoria. Los datos en bruto no se sobrescriben.
-            self._s3.put_object(Bucket=self._bucket, Key=key, Body=content, IfNoneMatch="*", **extra)
+            self._s3.put_object(Bucket=self._bucket, Key=key, Body=content, **extra)
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") == "PreconditionFailed":
                 raise FileExistsError(key) from None

@@ -18,6 +18,9 @@ TOPIC_DOMAIN = "domain"
 TOPIC_INTERACTIONS = "interactions"
 TOPIC_PLATFORM = "platform"
 
+# Zona del lake donde solo se añade: ningún `put` sustituye un objeto que ya exista (plan §7.3)
+RAW_PREFIX = "raw/"
+
 
 @dataclass(frozen=True)
 class Delivery:
@@ -46,7 +49,10 @@ class EventConsumer(Protocol):
 class ObjectStore(Protocol):
     """Sin `delete` a propósito: los datos en bruto son inmutables (plan §0, "nada se borra")."""
 
-    def put(self, key: str, content: bytes) -> None: ...
+    def put(self, key: str, content: bytes, *, overwrite: bool = False) -> None:
+        """Lanza `FileExistsError` si la clave ya existe, salvo con `overwrite=True`, pensado para
+        rehacer lo derivado (`trusted/`, `curated/`...). En `raw/` falla siempre, aun con `overwrite`."""
+        ...
 
     def get(self, key: str) -> bytes: ...
 
