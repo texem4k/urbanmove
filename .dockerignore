@@ -1,0 +1,18 @@
+# Lo que nunca entra en una imagen: entornos, secretos, git y archivos personales.
+.git
+.github
+.idea
+.venv
+.env
+.env.*
+local
+CLAUDE.local.md
+**/__pycache__
+**/.pytest_cache
+**/*.egg-info
+**/tests
+apps
+docs
+infra
+lake_local
+node_modules
