@@ -25,7 +25,7 @@ def _numero_valido(n: int) -> bool:
 class InMemoryTransactionalTable:
     """Tabla transaccional para tests y desarrollo sin AWS.
 
-    `transact_write`, `get` y `scan` se pueden llamar desde varios hilos (FastAPI atiende los endpoints
+    `transact_write`, `get`, `query` y `scan` se pueden llamar desde varios hilos (FastAPI atiende los endpoints
     síncronos en varios). `items` y `stream` se leen sin candado: son solo para inspeccionar en tests.
 
     `publisher`: si se da, publica cada evento del outbox al confirmar su transacción, como
@@ -134,8 +134,21 @@ class InMemoryTransactionalTable:
             item = self.items.get((pk, sk))
             return None if item is None else dict(item)
 
+    def query(self, key: tuple[str, str | int], sort_key: str, *, index: str | None = None,
+              up_to: str | int | None = None, limit: int = 100, descending: bool = False) -> list[dict[str, Any]]:
+        """Como `Query` de DynamoDB, recorriendo los ítems. `index` no hace falta aquí: solo documenta
+        qué índice usaría DynamoDB. Siempre ve la última escritura (un índice real va unos instantes por detrás)."""
+        if limit < 1:
+            raise ValueError("limit debe ser al menos 1")
+        nombre, valor = key
+        with self._lock:
+            items = [dict(item) for item in self.items.values()
+                     if item.get(nombre) == valor and sort_key in item
+                     and (up_to is None or item[sort_key] <= up_to)]
+        return sorted(items, key=lambda item: item[sort_key], reverse=descending)[:limit]
+
     def scan(self) -> list[dict[str, Any]]:
-        """Copia de todos los ítems, en orden de creación. Solo existe en memoria: cada repositorio
-        filtra aquí lo que en DynamoDB consulta con `Query` sobre un índice."""
+        """Copia de todos los ítems, en orden de creación. Solo existe en memoria; `query` existe en los
+        dos backends."""
         with self._lock:
             return [dict(item) for item in self.items.values()]

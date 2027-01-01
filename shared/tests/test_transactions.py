@@ -13,6 +13,7 @@ from urbanmove_shared.transactions import (ConditionCheck, Delete, Put, Transact
                                            Update)
 
 AHORA = datetime(2026, 12, 1, tzinfo=timezone.utc)
+INDICE = "por-estado"  # status (HASH), fecha (RANGE)
 
 
 class Vista:
@@ -33,10 +34,14 @@ def vista(request, monkeypatch):
     with mock_aws():
         c = boto3.client("dynamodb", region_name="us-east-1")
         c.create_table(TableName="t", BillingMode="PAY_PER_REQUEST",
-                       AttributeDefinitions=[{"AttributeName": "PK", "AttributeType": "S"},
-                                             {"AttributeName": "SK", "AttributeType": "S"}],
+                       AttributeDefinitions=[{"AttributeName": a, "AttributeType": "S"}
+                                             for a in ("PK", "SK", "status", "fecha")],
                        KeySchema=[{"AttributeName": "PK", "KeyType": "HASH"},
-                                  {"AttributeName": "SK", "KeyType": "RANGE"}])
+                                  {"AttributeName": "SK", "KeyType": "RANGE"}],
+                       GlobalSecondaryIndexes=[{  # para los tests de `query`
+                           "IndexName": INDICE, "Projection": {"ProjectionType": "ALL"},
+                           "KeySchema": [{"AttributeName": "status", "KeyType": "HASH"},
+                                         {"AttributeName": "fecha", "KeyType": "RANGE"}]}])
 
         def leer(pk, sk):
             item = c.get_item(TableName="t", Key={"PK": {"S": pk}, "SK": {"S": sk}}).get("Item")
@@ -138,3 +143,70 @@ def test_get_rechaza_tipos_que_no_escribe_la_tabla(monkeypatch, valor):
         c.put_item(TableName="t", Item={"PK": {"S": "A"}, "SK": {"S": "B"}, "raro": valor})
         with pytest.raises(ValueError, match="raro"):
             DynamoTransactionalTable(c, "t").get("A", "B")
+
+
+# --- query ---
+
+def poner(vista, *items):
+    vista.tabla.transact_write([Put(item) for item in items])
+
+
+def test_query_sobre_la_tabla_base(vista):
+    poner(vista, *({"PK": "U#1", "SK": sk, "n": i} for i, sk in enumerate(("b", "a", "c"))),
+          {"PK": "U#2", "SK": "a"})
+    consultar = vista.tabla.query
+
+    assert [i["SK"] for i in consultar(("PK", "U#1"), "SK")] == ["a", "b", "c"]
+    assert [i["SK"] for i in consultar(("PK", "U#1"), "SK", descending=True)] == ["c", "b", "a"]
+    assert [i["SK"] for i in consultar(("PK", "U#1"), "SK", limit=2)] == ["a", "b"]
+    assert [i["SK"] for i in consultar(("PK", "U#1"), "SK", up_to="b")] == ["a", "b"]
+    assert consultar(("PK", "U#1"), "SK", up_to="b")[1] == {"PK": "U#1", "SK": "b", "n": 0}  # enteros, no Decimal
+    assert consultar(("PK", "nadie"), "SK") == []
+
+
+def test_query_ve_la_ultima_escritura_en_la_tabla_base(vista):
+    poner(vista, {"PK": "U#1", "SK": "a", "status": "HELD"})
+    vista.tabla.transact_write([Update("U#1", "a", {"status": "RELEASED"})])
+    assert vista.tabla.query(("PK", "U#1"), "SK")[0]["status"] == "RELEASED"
+
+
+def test_query_sobre_un_indice_solo_ve_los_items_con_sus_dos_atributos(vista):
+    poner(vista,
+          {"PK": "R#1", "SK": "R", "status": "PENDING", "fecha": "2026-12-01T10:02"},
+          {"PK": "R#2", "SK": "R", "status": "PENDING", "fecha": "2026-12-01T10:01"},
+          {"PK": "R#3", "SK": "R", "status": "PENDING", "fecha": "2026-12-01T10:09"},
+          {"PK": "R#4", "SK": "R", "status": "CANCELLED", "fecha": "2026-12-01T10:00"},
+          {"PK": "L#1", "SK": "LOCK", "status": "PENDING"})  # sin `fecha`: fuera del índice
+    consultar = vista.tabla.query
+
+    def pks(**kw):
+        return [i["PK"] for i in consultar(("status", "PENDING"), "fecha", index=INDICE, **kw)]
+
+    assert pks() == ["R#2", "R#1", "R#3"]
+    assert pks(up_to="2026-12-01T10:05") == ["R#2", "R#1"]
+    assert pks(up_to="2026-12-01T10:05", limit=1) == ["R#2"]
+    assert pks(descending=True) == ["R#3", "R#1", "R#2"]
+
+
+def test_query_rechaza_un_limite_menor_que_uno(vista):
+    with pytest.raises(ValueError):
+        vista.tabla.query(("PK", "U#1"), "SK", limit=0)
+
+
+def test_query_en_dynamodb_sigue_las_paginas_hasta_el_limite():
+    """DynamoDB corta una página al llegar a 1 MB aunque no se haya llegado a `Limit`."""
+    class Cliente:
+        def __init__(self):
+            self.llamadas = []
+
+        def query(self, **consulta):
+            self.llamadas.append(consulta)
+            if len(self.llamadas) == 1:
+                return {"Items": [{"PK": {"S": "a"}}], "LastEvaluatedKey": {"PK": {"S": "a"}}}
+            return {"Items": [{"PK": {"S": "b"}}, {"PK": {"S": "c"}}]}
+
+    cliente = Cliente()
+    assert [i["PK"] for i in DynamoTransactionalTable(cliente, "t").query(("PK", "x"), "SK", limit=3)] == ["a", "b", "c"]
+    assert [c["Limit"] for c in cliente.llamadas] == [3, 2]
+    assert cliente.llamadas[1]["ExclusiveStartKey"] == {"PK": {"S": "a"}}
+    assert cliente.llamadas[0]["ConsistentRead"] is True and "IndexName" not in cliente.llamadas[0]

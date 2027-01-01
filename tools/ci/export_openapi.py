@@ -24,6 +24,8 @@ SERVICIOS = {
                  "SERVICE_TOKEN_KEY": _CLAVE_SERVICIO},
     "profiles": {"BACKEND": "memory", "JWT_SIGNING_KEY": _CLAVE, "SERVICE_TOKEN_KEY": _CLAVE_SERVICIO,
                  "IDENTITY_URL": "http://identity"},
+    "reservations": {"BACKEND": "memory", "JWT_SIGNING_KEY": _CLAVE, "EXPIRATION_TOKEN_KEY": _CLAVE_SERVICIO,
+                     "AVAILABILITY_URL": "http://availability"},
 }
 
 

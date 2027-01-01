@@ -1,4 +1,5 @@
-"""Tabla transaccional en DynamoDB: escritura con `TransactWriteItems` (entidad + outbox) y lectura con `GetItem`."""
+"""Tabla transaccional en DynamoDB: escritura con `TransactWriteItems` (entidad + outbox) y lectura con
+`GetItem` y `Query`."""
 from __future__ import annotations
 
 from typing import Any
@@ -99,3 +100,30 @@ class DynamoTransactionalTable:
             self._client.transact_write_items(TransactItems=items)
         except self._client.exceptions.TransactionCanceledException:
             raise TransactionCanceled("transacción cancelada") from None
+
+    def query(self, key: tuple[str, str | int], sort_key: str, *, index: str | None = None,
+              up_to: str | int | None = None, limit: int = 100, descending: bool = False) -> list[dict[str, Any]]:
+        if limit < 1:
+            raise ValueError("limit debe ser al menos 1")
+        # Nombres siempre parametrizados: `status` y otros son palabras reservadas de DynamoDB.
+        condicion = "#k = :k"
+        nombres, valores = {"#k": key[0]}, {":k": _tipos.serialize(key[1])}
+        if up_to is not None:
+            condicion += " AND #r <= :r"
+            nombres["#r"], valores[":r"] = sort_key, _tipos.serialize(up_to)
+        consulta: dict[str, Any] = {"TableName": self._table, "KeyConditionExpression": condicion,
+                                    "ExpressionAttributeNames": nombres, "ExpressionAttributeValues": valores,
+                                    "ScanIndexForward": not descending}
+        if index is None:
+            consulta["ConsistentRead"] = True  # un índice global no la admite
+        else:
+            consulta["IndexName"] = index
+        items: list[dict[str, Any]] = []
+        # Sin filtros, `Limit` cuenta lo que se devuelve; pero una página corta también al llegar a 1 MB.
+        while len(items) < limit:
+            respuesta = self._client.query(**consulta, Limit=limit - len(items))
+            items += [{nombre: _simple(nombre, v) for nombre, v in item.items()} for item in respuesta["Items"]]
+            if "LastEvaluatedKey" not in respuesta:
+                break
+            consulta["ExclusiveStartKey"] = respuesta["LastEvaluatedKey"]
+        return items

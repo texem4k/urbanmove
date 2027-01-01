@@ -93,3 +93,14 @@ def test_env_secret():
         with pytest.raises(ConfigError) as error:
             env_secret(env, "K", backend, obligatorio)
         assert "corta" not in str(error.value) and ejemplo not in str(error.value)
+
+
+def test_todos_los_secretos_de_env_example_se_rechazan_en_aws():
+    """Una clave nueva en .env.example que no se añada a SECRETOS_DE_EJEMPLO se aceptaría en AWS."""
+    from pathlib import Path
+
+    from urbanmove_shared.config import SECRETOS_DE_EJEMPLO
+    lineas = (Path(__file__).resolve().parents[2] / ".env.example").read_text(encoding="utf-8").splitlines()
+    claves = {valor for nombre, _, valor in (linea.partition("=") for linea in lineas)
+              if nombre.endswith("_KEY") and valor}
+    assert claves and claves <= SECRETOS_DE_EJEMPLO

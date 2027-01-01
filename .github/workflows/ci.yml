@@ -73,7 +73,8 @@ jobs:
       - name: Dependencias
         run: |
           python -m pip install --upgrade pip
-          pip install --no-deps -r services/identity/requirements.lock -r services/profiles/requirements.lock
+          pip install --no-deps -r services/identity/requirements.lock -r services/profiles/requirements.lock \
+            -r services/reservations/requirements.lock
           pip install --no-deps -e shared
       - name: Contratos OpenAPI al día
         run: python tools/ci/export_openapi.py --check
@@ -85,7 +86,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        servicio: [identity, profiles]
+        servicio: [identity, profiles, reservations]
     steps:
       - uses: actions/checkout@v4
       - name: Construir
@@ -94,5 +95,6 @@ jobs:
         run: |
           docker run --rm -e BACKEND=memory -e JWT_SIGNING_KEY="$(openssl rand -hex 32)" \
             -e SERVICE_TOKEN_KEY="$(openssl rand -hex 32)" -e IDENTITY_URL=http://identity \
+            -e EXPIRATION_TOKEN_KEY="$(openssl rand -hex 32)" -e AVAILABILITY_URL=http://availability \
             "urbanmove-${{ matrix.servicio }}:ci" \
             python -c "from services.${{ matrix.servicio }}.main import build_app; build_app()"
