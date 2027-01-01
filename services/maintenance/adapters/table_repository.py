@@ -3,7 +3,7 @@
 Los dos guardan los mismos ítems con las mismas operaciones de `shared/`; solo cambia cómo listan.
 
 | PK                  | SK    | Qué es                                                     |
-| ORDER#<order_id>    | META  | La orden, con su tarea en `task` como texto JSON           |
+| ORDER#<order_id>    | META  | La orden, con `task` y `notices` como texto JSON           |
 | LOCK#<vehicle_id>   | LOCK  | Cerrojo: existe mientras el vehículo tenga una orden abierta |
 
 Solo las órdenes llevan `entity` y `list_key`, que son las claves de los listados.
@@ -15,7 +15,7 @@ from dataclasses import asdict
 from datetime import datetime
 
 from services.maintenance.domain.errors import ConcurrentUpdate, OrderAlreadyOpen
-from services.maintenance.domain.model import (Order, OrderPage, OrderReason, OrderStatus, Task, MaintenanceTask,
+from services.maintenance.domain.model import (Notice, Order, OrderPage, OrderReason, OrderStatus, Task, MaintenanceTask,
                                                TaskResult, TaskStatus, VehicleType, cursor_of)
 from urbanmove_shared.envelope import Envelope
 from urbanmove_shared.outbox import build_outbox_item, transact_with_event
@@ -73,9 +73,9 @@ class TableRepository:
 def _update_order(order: Order, previous: Order) -> Update:
     """Guarda los cambios de la orden solo si nadie la ha cambiado desde `previous`."""
     cambios = {k: v for k, v in order_item(order).items() if k not in _INMUTABLES}
-    esperado = {"status": previous.status.value}
+    # También la tarea y los avisos: una verificación fallida o un aviso nuevo no cambian el estado.
+    esperado = {"status": previous.status.value, "notices": _notices_json(previous.notices)}
     if previous.task is not None:
-        # También la tarea: una verificación fallida no cambia el estado.
         esperado["task"] = _task_json(previous.task)
     return Update(f"ORDER#{order.order_id}", "META", cambios, expect=esperado)
 
@@ -95,7 +95,8 @@ def order_item(order: Order) -> dict[str, str]:
             "updated_at": order.updated_at.isoformat(), "description": order.description,
             "task": _task_json(order.task) if order.task else None, "withdrawn_by": order.withdrawn_by,
             "completed_by": order.completed_by, "returned_by": order.returned_by,
-            "previous_order_id": order.previous_order_id, "next_order_id": order.next_order_id}
+            "previous_order_id": order.previous_order_id, "next_order_id": order.next_order_id,
+            "notices": _notices_json(order.notices)}
     return {k: v for k, v in item.items() if v is not None}
 
 
@@ -107,13 +108,20 @@ def to_order(item: dict[str, str]) -> Order:
         updated_at=datetime.fromisoformat(item["updated_at"]), description=item.get("description"),
         task=_to_task(item["task"]) if "task" in item else None, withdrawn_by=item.get("withdrawn_by"),
         completed_by=item.get("completed_by"), returned_by=item.get("returned_by"),
-        previous_order_id=item.get("previous_order_id"), next_order_id=item.get("next_order_id"))
+        previous_order_id=item.get("previous_order_id"), next_order_id=item.get("next_order_id"),
+        notices=tuple(Notice(OrderReason(n["reason"]), datetime.fromisoformat(n["detected_at"]), n["description"])
+                      for n in json.loads(item["notices"])))
 
 
 def _task_json(task: Task) -> str:
     """En un solo atributo, para que al guardarla no queden datos de la anterior. La misma tarea da siempre
     el mismo texto."""
     return json.dumps(asdict(task), default=datetime.isoformat, ensure_ascii=False)
+
+
+def _notices_json(notices: tuple[Notice, ...]) -> str:
+    """Se guarda también sin avisos ("[]"): así se detecta el primero que llegue a la vez que otro cambio."""
+    return json.dumps([asdict(notice) for notice in notices], default=datetime.isoformat, ensure_ascii=False)
 
 
 def _to_task(texto: str) -> Task:

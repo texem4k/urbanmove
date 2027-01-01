@@ -117,6 +117,44 @@ def test_recarga_que_acaba_en_reparacion(client, auth):
     assert client.post("/maintenance/orders", json=ORDEN, headers=auth()).status_code == 201
 
 
+def test_pedir_otra_orden_con_una_abierta(client, auth):
+    """Queda anotada en la abierta, y se abre al acabarla."""
+    recarga_id = client.post("/maintenance/orders", json=ORDEN, headers=auth()).json()["order_id"]
+    url = f"/maintenance/orders/{recarga_id}"
+    assert client.get(url, headers=auth()).json()["notices"] == []
+    averia = ORDEN | {"reason": "BREAKDOWN", "description": "Incidencia 7", "detected_at": "2026-01-01T01:00:00+01:00"}
+    resp = client.post("/maintenance/orders", json=averia, headers=auth())
+    assert (resp.status_code, resp.json()["order_id"], resp.json()["reason"]) == (200, recarga_id, "LOW_BATTERY")
+    repetida = client.post("/maintenance/orders", json=averia, headers=auth())
+    assert (repetida.status_code, repetida.json()["code"], repetida.json()["order_id"]) == (
+        409, "order_already_open", recarga_id)
+    assert client.get("/maintenance/orders", headers=auth()).json()["orders"] == [resp.json()]
+    [anotado] = resp.json()["notices"]
+    assert datetime.fromisoformat(anotado.pop("detected_at")) == datetime(2026, 1, 1, tzinfo=timezone.utc)
+    assert anotado == {"reason": "BREAKDOWN", "description": "Incidencia 7"}
+
+    client.post(f"{url}/withdraw", headers=auth())
+    tarea = client.post(f"{url}/start-task", headers=auth()).json()["task"]["task_id"]
+    recarga = client.post(f"{url}/complete", json={"task_id": tarea, "result": "OK"}, headers=auth()).json()
+    assert (recarga["status"], recarga["task"]["status"]) == ("REPLACED", "COMPLETED")
+    siguiente = client.get(f"/maintenance/orders/{recarga['next_order_id']}", headers=auth()).json()
+    assert (siguiente["status"], siguiente["task"]["kind"], siguiente["previous_order_id"], siguiente["description"],
+            siguiente["notices"]) == ("IN_PROGRESS", "REPAIR", recarga_id, "Incidencia 7", [])
+    # Ahora la abierta es la reparación.
+    resp = client.post("/maintenance/orders", json=ORDEN, headers=auth())
+    assert (resp.status_code, resp.json()["order_id"], [n["reason"] for n in resp.json()["notices"]]) == (
+        200, siguiente["order_id"], ["LOW_BATTERY"])
+
+
+@pytest.mark.parametrize("fecha, estado", [("0001-01-01T00:00:00+14:00", 409), ("9999-12-31T23:59:59-12:00", 200)])
+def test_fecha_extrema(client, auth, fecha, estado):
+    """Fuera de rango si se pasa a UTC: no debe dar un 500."""
+    url = _orden_completada(client, auth)
+    resp = client.post("/maintenance/orders", json=ORDEN | {"detected_at": fecha}, headers=auth())
+    assert resp.status_code == estado
+    assert len(client.get(url, headers=auth()).json()["notices"]) == (1 if estado == 200 else 0)
+
+
 def _orden_completada(client, auth):
     url = "/maintenance/orders/" + client.post("/maintenance/orders", json=ORDEN, headers=auth()).json()["order_id"]
     client.post(f"{url}/withdraw", headers=auth())
@@ -163,11 +201,12 @@ def test_choque_con_otra_peticion(client, auth, ctx, monkeypatch):
     assert (resp.status_code, resp.json()["code"]) == (409, "concurrent_update")
 
 
-def test_orden_duplicada_devuelve_la_existente(client, auth):
-    order_id = client.post("/maintenance/orders", json=ORDEN, headers=auth()).json()["order_id"]
+def test_orden_duplicada_indica_la_existente(client, auth):
+    creada = client.post("/maintenance/orders", json=ORDEN | {"detected_at": "2026-01-01T00:00:00Z"}, headers=auth())
+    assert creada.status_code == 201
     resp = client.post("/maintenance/orders", json=ORDEN, headers=auth())
-    assert resp.status_code == 409
-    assert (resp.json()["code"], resp.json()["order_id"]) == ("order_already_open", order_id)
+    assert (resp.status_code, resp.json()["code"], resp.json()["order_id"]) == (
+        409, "order_already_open", creada.json()["order_id"])
 
 
 def test_el_mismo_vehiculo_escrito_de_otra_forma(client, auth):
@@ -195,7 +234,8 @@ def test_el_cursor_funciona_en_la_url(client, auth, ctx):
 @pytest.mark.parametrize("cambios", [
     {"vehicle_type": "coche"}, {"reason": "porque sí"}, {"reason": "ABNORMAL_USE"}, {"vehicle_id": ""}, {"vehicle_id": "v1"},
     {"vehicle_id": "v#1"}, {"vehicle_id": ".."}, {"zone_id": "triana"}, {"zone_id": None},
-    {"description": "x" * 501}, {"status": "RETURNED"}])
+    {"description": "x" * 501}, {"status": "RETURNED"}, {"detected_at": "ayer"},
+    {"detected_at": "2026-01-01T00:00:00"}])
 def test_orden_invalida(client, auth, cambios):
     resp = client.post("/maintenance/orders", json=ORDEN | cambios, headers=auth())
     assert (resp.status_code, resp.json()["code"]) == (422, "invalid_request")

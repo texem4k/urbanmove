@@ -21,12 +21,12 @@ class MaintenanceRepository(Protocol):
         """Guarda la orden cambiada y su evento, si lo hay, de forma atómica.
 
         Si el nuevo estado es RETURNED, libera el vehículo para una orden nueva.
-        Lanza ConcurrentUpdate si el estado o la tarea guardados ya no son los de `previous`.
+        Lanza ConcurrentUpdate si el estado, la tarea o los avisos guardados ya no son los de `previous`.
         """
         ...
 
     def replace_order(self, closed: Order, previous: Order, replacement: Order, events: list[Envelope]) -> None:
-        """Cierra una orden y abre la que la sustituye, con sus eventos, de forma atómica.
+        """Cierra una orden y abre la que la sigue, con sus eventos, de forma atómica.
 
         `closed` es la orden ya cerrada y `previous`, la misma antes de cerrarla. El vehículo no queda libre en
         ningún momento: pasa de una orden a la otra. Lanza ConcurrentUpdate en los mismos casos que `save_transition`.

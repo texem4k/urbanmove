@@ -6,11 +6,11 @@ from http import HTTPStatus
 from typing import Annotated
 
 from uuid import UUID
-from fastapi import Depends, FastAPI, Query, Request
+from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
 from services.maintenance.domain.errors import (AvailabilityUnavailable, ConcurrentUpdate, Forbidden, InvalidTransition,
@@ -52,6 +52,9 @@ class OrderCreate(BaseModel):
     zone_id: UUID
     reason: OrderReason
     description: Descripcion | None = None
+    detected_at: AwareDatetime | None = Field(
+        default=None, description="Cuándo se detectó el problema; por defecto, ahora. Si el vehículo ya tiene una "
+                                  "orden abierta, sirve para descartar avisos atrasados.")
 
 
 class TaskStart(BaseModel):
@@ -89,6 +92,14 @@ class TaskResponse(BaseModel):
     notes: str | None
 
 
+class NoticeResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    reason: OrderReason
+    detected_at: datetime
+    description: str | None
+
+
 class OrderResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -105,8 +116,10 @@ class OrderResponse(BaseModel):
     withdrawn_by: str | None
     completed_by: str | None
     returned_by: str | None
-    previous_order_id: str | None = Field(description="La orden a la que sustituye, si nació de otra.")
-    next_order_id: str | None = Field(description="La orden que la sustituye; solo en REPLACED.")
+    previous_order_id: str | None = Field(description="La orden de la que nació, si nació de otra.")
+    next_order_id: str | None = Field(description="La orden que se abrió al cerrar esta, si se abrió alguna.")
+    notices: list[NoticeResponse] = Field(description="Lo que se ha pedido para el vehículo con esta orden abierta. "
+                                                      "Se atiende al acabarla, en `next_order_id`.")
     task: TaskResponse | None = Field(description="null hasta `start-task`.")
 
 
@@ -184,12 +197,19 @@ def create_app(service: MaintenanceService, tokens: TokenVerifier) -> FastAPI:
         # `async`: así no espera un hilo libre detrás de las demás peticiones.
         return {"status": "ok"}
 
-    @app.post("/maintenance/orders", status_code=201, responses=_errores(401, 403, 409))
-    def create_order(body: OrderCreate, actor: ActorActual) -> OrderResponse:
-        """Abre una orden. Solo puede haber una abierta por vehículo."""
-        order = service.create_order(actor, str(body.vehicle_id), body.vehicle_type, str(body.zone_id), body.reason,
-                                     body.description)
-        logger.info("orden creada", extra={"order_id": order.order_id, "vehicle_id": order.vehicle_id})
+    @app.post("/maintenance/orders", status_code=201, responses=_errores(401, 403, 409) | {
+        200: {"model": OrderResponse, "description": "El vehículo ya tenía una orden abierta: es la que se devuelve."}})
+    def create_order(body: OrderCreate, actor: ActorActual, response: Response) -> OrderResponse:
+        """Abre una orden (201). Solo puede haber una abierta por vehículo: si ya la hay, la devuelve (200) con lo que
+        se pide apuntado en `notices`, y la orden nueva se abre al acabar esa. Si el motivo ya está en
+        `notices` o es el de la orden abierta, responde 409 `order_already_open`. El de la orden abierta sí se apunta si
+        está en COMPLETED y el problema se detectó después de terminar la tarea."""
+        order, nueva = service.create_order(actor, str(body.vehicle_id), body.vehicle_type, str(body.zone_id),
+                                            body.reason, body.description, body.detected_at)
+        if not nueva:
+            response.status_code = 200
+        logger.info("orden creada" if nueva else "el vehículo ya tenía una orden abierta",
+                    extra={"order_id": order.order_id, "vehicle_id": order.vehicle_id})
         return OrderResponse.model_validate(order)
 
     @app.get("/maintenance/orders", responses=_errores(401, 403))
@@ -239,13 +259,17 @@ def create_app(service: MaintenanceService, tokens: TokenVerifier) -> FastAPI:
     @app.post("/maintenance/orders/{order_id}/complete", responses=acciones)
     def complete(order_id: str, body: Verification, actor: ActorActual) -> OrderResponse:
         """Anota la verificación del vehículo. Con OK, la orden pasa a COMPLETED y el vehículo queda listo para el
-        servicio; con FAILED, sigue en IN_PROGRESS y se puede volver a verificar. La orden debe estar en IN_PROGRESS."""
+        servicio; con FAILED, sigue en IN_PROGRESS y se puede volver a verificar. La orden debe estar en IN_PROGRESS.
+
+        Si hay avisos pendientes, con OK pasa a REPLACED y la reparación, recarga o revisión que toque queda empezada
+        en la orden `next_order_id`."""
         return transicion("vehículo verificado",
                           service.complete(actor, order_id, str(body.task_id), body.result, body.notes))
 
     @app.post("/maintenance/orders/{order_id}/return-to-service", responses=acciones)
     def return_to_service(order_id: str, actor: ActorActual, body: ServiceReturn | None = None) -> OrderResponse:
-        """Devuelve el vehículo al servicio y cierra la orden. La orden debe estar en COMPLETED."""
+        """Devuelve el vehículo al servicio y cierra la orden. La orden debe estar en COMPLETED. Si llegó algún aviso
+        después de completarla, abre la orden siguiente (`next_order_id`)."""
         return transicion("vehículo devuelto al servicio",
                           service.return_to_service(actor, order_id, str(body.zone_id) if body and body.zone_id else None))
 

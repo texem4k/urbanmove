@@ -1,6 +1,6 @@
 # Mantenimiento
 
-Órdenes de mantenimiento. Una orden se abre para un vehículo con batería baja, avería o uso anómalo, y lleva **una tarea**: recarga, reparación o revisión. **Solo puede haber una orden abierta por vehículo**: el vehículo admite otra cuando vuelve al servicio.
+Órdenes de mantenimiento. Una orden se abre para un vehículo con batería baja, avería o uso anómalo, y lleva **una tarea**: recarga, reparación o revisión. **Solo puede haber una orden abierta por vehículo**: si se pide otra, se abre al acabar la primera.
 
 Ciclo de la orden (entre paréntesis, el estado del vehículo en Disponibilidad, plan §4):
 
@@ -9,11 +9,18 @@ CREATED --withdraw--> WITHDRAWN (WITHDRAWN) --start-task--> IN_PROGRESS (CHARGIN
         --complete--> COMPLETED (READY_FOR_SERVICE) --return-to-service--> RETURNED (AVAILABLE)
 
 IN_PROGRESS --switch-to-repair--> REPLACED, y se abre otra orden en IN_PROGRESS con REPAIR (REPAIRING)
+IN_PROGRESS --complete, con algo pendiente--> REPLACED, y se abre otra orden en IN_PROGRESS con la tarea pendiente
 ```
 
-Cada acción solo vale desde el estado anterior; si no, responde 409 `invalid_order_status`. Para recargar y además revisar, se abre otra orden cuando la primera termina.
+Cada acción solo vale desde el estado anterior; si no, responde 409 `invalid_order_status`. Para recargar y además revisar, se piden las dos órdenes.
 
 Si la verificación de una recarga o una revisión falla, `switch-to-repair` cierra esa orden (`REPLACED`) y abre otra por avería (`BREAKDOWN`), con la reparación ya empezada. Las dos se guardan a la vez y quedan enlazadas con `next_order_id` y `previous_order_id`. El vehículo no vuelve al servicio entre una y otra. Este endpoint no estaba en el plan.
+
+**Pedir otra orden con una abierta.** Se usa el mismo `POST /maintenance/orders`. Lo que se pide queda anotado en la orden abierta (`notices`) y se atiende después, cada cosa en su orden. Van por urgencia: avería, batería baja y revisión.
+
+- **Al terminar la tarea:** `complete` con `OK` cierra la orden (`REPLACED`, con la tarea `COMPLETED`) y abre la siguiente, ya empezada. Con `FAILED`, lo pendiente espera.
+- **Con `switch-to-repair`:** la avería anotada se da por atendida y lo demás pasa a la orden nueva.
+- **Si se pide con la orden ya en `COMPLETED`:** la orden siguiente se abre en `CREATED` al hacer `return-to-service`. El vehículo vuelve a estar disponible hasta que alguien lo retire.
 
 ## API
 
@@ -21,7 +28,7 @@ Documentación interactiva en `/docs` con el servicio arrancado. Todo, salvo `/h
 
 | Endpoint | Para qué |
 | :--- | :--- |
-| `POST /maintenance/orders` | Abrir una orden |
+| `POST /maintenance/orders` | Abrir una orden, o dejarla pendiente si el vehículo ya tiene una |
 | `GET /maintenance/orders` | Listar, de la más reciente a la más antigua. Filtros: `status`, `vehicle_id` |
 | `GET /maintenance/orders/{order_id}` | Consultar una orden |
 | `POST /maintenance/orders/{order_id}/withdraw` | Retirar el vehículo |
@@ -31,7 +38,12 @@ Documentación interactiva en `/docs` con el servicio arrancado. Todo, salvo `/h
 | `POST /maintenance/orders/{order_id}/switch-to-repair` | Cerrar la orden y abrir otra de reparación |
 | `GET /health` | Comprobar que el servicio responde |
 
-- **Orden:** `vehicle_id` (UUID), `vehicle_type` (`bike`, `scooter`), `zone_id` (UUID), `reason` (`LOW_BATTERY`, `BREAKDOWN`, `REVIEW_DUE`) y, si se quiere, `description`.
+- **Orden:** `vehicle_id` (UUID), `vehicle_type` (`bike`, `scooter`), `zone_id` (UUID), `reason` (`LOW_BATTERY`, `BREAKDOWN`, `REVIEW_DUE`) y, si se quiere, `description` y `detected_at` (cuándo se detectó, con zona horaria; por defecto, ahora).
+- **Respuesta al pedir una orden:**
+  - **201:** se ha abierto. Devuelve la orden nueva.
+  - **200:** el vehículo ya tenía una abierta y lo pedido queda pendiente en su `notices`. Devuelve la orden abierta, cuyo `reason` no es el que se ha pedido. De lo que se manda se guardan `reason`, `description` y `detected_at`; el tipo y la zona son los de la orden abierta.
+  - **409 `order_already_open`:** no cambia nada, porque ese motivo ya es el de la orden abierta o ya está en `notices`. Quien reintente de forma automática debe darlo por hecho.
+- **`detected_at`:** con la orden abierta en `COMPLETED`, su mismo motivo queda pendiente si se detectó después de terminar la tarea. Quien reintente de forma automática debe mandarlo siempre: sin él, cuenta como detectado ahora y pediría otra tarea igual. No se compara con las órdenes anteriores del vehículo: un aviso de batería que llegue con mucho retraso, ya en la reparación siguiente, abre otra recarga.
 - **`start-task`:** la tarea la decide el motivo de la orden: `LOW_BATTERY` → `RECHARGE`, `BREAKDOWN` → `REPAIR`, `REVIEW_DUE` → `REVIEW`. Cuerpo opcional: `description`.
 - **`complete`:** `task_id` (el de `task` en la orden), `result` (`OK` o `FAILED`) y, si se quiere, `notes`. Con `FAILED` la orden sigue en `IN_PROGRESS` y no se emite ningún evento.
 - **`switch-to-repair`:** solo si la última verificación dio `FAILED` y la tarea no es ya una reparación. Cuerpo opcional: `description`; sin él, la orden nueva hereda las notas de la verificación. Responde 201 con la **orden nueva**: las acciones siguientes van con su `order_id`. Si se pierde la respuesta, está en el `next_order_id` de la primera.
@@ -55,7 +67,7 @@ Todos tienen la forma `{"detail": ..., "code": ...}`. Los clientes deben decidir
 | 409 | `vehicle_not_withdrawable` | El vehículo no está en `AVAILABLE` ni en `LOW_BATTERY`: esperar a que quede libre |
 | 409 | `task_changed` | `task_id` no es la tarea de la orden: volver a consultarla |
 | 409 | `repair_not_allowed` | Ya es una reparación, o falta una verificación con `FAILED` |
-| 409 | `order_already_open` | El vehículo ya tiene una orden abierta: es la que indica `order_id` en la respuesta |
+| 409 | `order_already_open` | El vehículo ya tiene una orden abierta o pendiente por ese motivo: está en la que indica `order_id` |
 | 409 | `invalid_order_status` | La orden no está en el estado que necesita la acción. Si está en `REPLACED`, seguir con la de `next_order_id` |
 | 409 | `concurrent_update` | Repetir la petición: no se ha aplicado nada |
 | 408, 413 | `request_timeout`, `body_too_large` | La petición tardó más de 10 segundos en llegar o supera 16 KB |
@@ -73,7 +85,9 @@ Todos tienen la forma `{"detail": ..., "code": ...}`. Los clientes deben decidir
 | `MaintenanceCompleted` | Emite | Los mismos, más `task_id`, `reason` y `task_type` |
 | `VehicleReturnedToService` | Emite | `order_id`, `user_ref`, `vehicle_id`, `vehicle_type`, `zone_id` |
 
-Si la orden sustituye a otra, `MaintenanceOrderCreated` y `MaintenanceCompleted` llevan además `previous_order_id` y `previous_reason`, el motivo de la primera. `switch-to-repair` emite `MaintenanceOrderCreated` y `MaintenanceTaskStarted` de la orden nueva; el primero indica también que la anterior se ha cerrado. No emite `MaintenanceCompleted`, porque el vehículo pasaría a `READY_FOR_SERVICE` y desde ahí no admite otra tarea.
+Si la orden sustituye a otra, `MaintenanceOrderCreated` y `MaintenanceCompleted` llevan además `previous_order_id` y `previous_reason`, el motivo de la primera. Al sustituir una orden se emiten `MaintenanceOrderCreated` y `MaintenanceTaskStarted` de la nueva; el primero indica también que la anterior se ha cerrado. No se emite `MaintenanceCompleted` de la anterior, porque el vehículo pasaría a `READY_FOR_SERVICE` y desde ahí no admite otra tarea.
+
+Si `return-to-service` abre otra orden, emite `VehicleReturnedToService` y `MaintenanceOrderCreated`, este sin los datos de la anterior: ya emitió su propio `MaintenanceCompleted`. Anotar un aviso no emite nada.
 
 Cada cambio de la orden y su evento se guardan en la misma transacción (outbox). Las descripciones no van en los eventos: son texto libre y el lake es inmutable.
 
@@ -120,5 +134,5 @@ python -m pytest services/maintenance
 
 ## Pendiente
 
-- **Lambda `maintenance-detector` (L2):** recibe de SQS batería baja, incidencias y uso anómalo, y llama a `POST /maintenance/orders`. Si recibe `order_already_open`, la orden ya existe y el mensaje se da por procesado. Falta decidir con Identidad qué token usa.
+- **Lambda `maintenance-detector` (L2):** abre las órdenes automáticas y anota los avisos. Falta que Mantenimiento acepte su token de servicio (ver [how_to_use](../../docs/how_to_use.md)).
 - **`BACKEND=aws`:** el repositorio de DynamoDB funciona contra `moto`, pero aún no se ha probado en AWS.

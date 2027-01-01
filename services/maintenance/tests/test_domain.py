@@ -9,7 +9,7 @@ from services.maintenance.adapters.aws import dynamodb_repository
 from services.maintenance.domain.errors import (ConcurrentUpdate, Forbidden, InvalidTransition, OrderAlreadyOpen,
                                                 OrderNotFound, RepairNotAllowed, TaskChanged, VehicleNotFound,
                                                 VehicleNotWithdrawable)
-from services.maintenance.domain.model import (OrderReason, OrderStatus, MaintenanceTask, Task, TaskResult,
+from services.maintenance.domain.model import (Notice, OrderReason, OrderStatus, MaintenanceTask, Task, TaskResult,
                                                TaskStatus, VehicleState, VehicleType)
 from urbanmove_shared.envelope import new_event
 from urbanmove_shared.ports import Actor
@@ -21,7 +21,32 @@ LEO = Actor("leo", "maintenance", AHORA)
 def abrir(ctx, vehicle_id="v1", **cambios):
     datos = {"vehicle_type": VehicleType.SCOOTER, "zone_id": "triana", "reason": OrderReason.LOW_BATTERY} | cambios
     ctx.clock.advance(timedelta(seconds=1))
-    return ctx.service.create_order(LEO, vehicle_id, **datos)
+    order, nueva = ctx.service.create_order(LEO, vehicle_id, **datos)
+    assert nueva
+    return order
+
+
+def avisar(ctx, order_id, reason, description=None, detected_at=None):
+    """Pide otra orden para el vehículo de `order_id`, que sigue abierta: debe quedar anotada en ella."""
+    vehicle_id = ctx.service.get_order(LEO, order_id).vehicle_id
+    order, nueva = ctx.service.create_order(LEO, vehicle_id, VehicleType.SCOOTER, "otra zona", reason, description,
+                                            detected_at)
+    assert (order.order_id, nueva) == (order_id, False)
+    return order
+
+
+def comprobar_repetida(ctx, order_id, reason, detected_at=None):
+    """Lo que se pide ya está en la orden abierta: se rechaza y no cambia nada."""
+    antes, eventos = ctx.service.get_order(LEO, order_id), len(ctx.events())
+    with pytest.raises(OrderAlreadyOpen) as error:
+        ctx.service.create_order(LEO, antes.vehicle_id, VehicleType.SCOOTER, "otra zona", reason, "otra vez", detected_at)
+    assert error.value.order_id == order_id
+    assert ctx.service.get_order(LEO, order_id) == antes and len(ctx.events()) == eventos
+
+
+def comprobar_ocupado(ctx, order_id):
+    """El vehículo sigue en esa orden: no se puede volver a pedir."""
+    comprobar_repetida(ctx, order_id, ctx.service.get_order(LEO, order_id).reason, AHORA)
 
 
 def verificar(ctx, order_id, result=TaskResult.OK, notes=None):
@@ -58,23 +83,23 @@ def test_crear_orden_la_guarda_y_emite_el_evento(ctx):
 
 def test_una_sola_orden_abierta_por_vehiculo(ctx):
     primera = abrir(ctx, "v1")
-    with pytest.raises(OrderAlreadyOpen) as error:
-        abrir(ctx, "v1", reason=OrderReason.BREAKDOWN)
-    assert error.value.order_id == primera.order_id
+    comprobar_ocupado(ctx, primera.order_id)
     assert len(ctx.events()) == 1
     assert ctx.service.list_orders(LEO).orders == [primera]
     abrir(ctx, "v2")
 
 
 def test_dos_altas_simultaneas_solo_gana_una(ctx):
+    """Las demás se rechazan con la orden que ha abierto la primera."""
     def intentar(_):
         try:
             return ctx.service.create_order(LEO, "v1", VehicleType.BIKE, "triana", OrderReason.BREAKDOWN)
-        except OrderAlreadyOpen:
-            return None
+        except OrderAlreadyOpen as exc:
+            return exc.order_id
     with ThreadPoolExecutor(8) as hilos:
-        ganadoras = [o for o in hilos.map(intentar, range(8)) if o]
-    assert len(ganadoras) == 1 and len(ctx.events()) == 1
+        respuestas = list(hilos.map(intentar, range(8)))
+    [(order, nueva)] = [r for r in respuestas if isinstance(r, tuple)]
+    assert nueva and respuestas.count(order.order_id) == 7 and len(ctx.events()) == 1
 
 
 def test_listar_filtra_y_ordena_de_nueva_a_vieja(ctx):
@@ -260,9 +285,7 @@ def test_no_se_pasa_a_reparacion_sin_verificar(ctx):
 def test_el_vehiculo_sigue_ocupado_hasta_acabar_la_reparacion(ctx):
     order = averiada(ctx)
     reparacion = ctx.service.switch_to_repair(LEO, order.order_id)
-    with pytest.raises(OrderAlreadyOpen) as error:
-        abrir(ctx)
-    assert error.value.order_id == reparacion.order_id
+    comprobar_ocupado(ctx, reparacion.order_id)
     avanzar(ctx, reparacion, OrderStatus.RETURNED)
     abrir(ctx)
 
@@ -306,9 +329,7 @@ def test_si_la_orden_cambia_a_la_vez_no_se_sustituye(ctx):
         ctx.repository.replace_order(cerrada, order, nueva, [new_event("MaintenanceOrderCreated", "maintenance", {})])
     assert ctx.service.list_orders(LEO).orders == [actual]
     assert len(ctx.events()) == eventos
-    with pytest.raises(OrderAlreadyOpen) as error:
-        abrir(ctx)
-    assert error.value.order_id == order.order_id
+    comprobar_ocupado(ctx, order.order_id)
 
 
 def test_una_reparacion_no_pasa_a_reparacion(ctx):
@@ -342,12 +363,225 @@ def test_cambios_simultaneos_sin_cambio_de_estado(ctx):
     assert len(ctx.events()) == eventos
 
 
+def tipos(eventos):
+    return sorted(e.event_type for e in eventos)
+
+
+@pytest.mark.parametrize("estado", [OrderStatus.CREATED, OrderStatus.WITHDRAWN, OrderStatus.IN_PROGRESS,
+                                    OrderStatus.COMPLETED])
+def test_un_aviso_se_anota_sin_cambiar_nada_mas(ctx, estado):
+    order = abrir(ctx)
+    if estado is not OrderStatus.CREATED:
+        order = avanzar(ctx, order, estado)
+    eventos = len(ctx.events())
+    detectado = ctx.clock.now() - timedelta(hours=1)
+    ctx.clock.advance(timedelta(seconds=1))
+    anotada = avisar(ctx, order.order_id, OrderReason.BREAKDOWN, "freno roto", detectado)
+    assert anotada == replace(order, updated_at=ctx.clock.now(),
+                              notices=(Notice(OrderReason.BREAKDOWN, detectado, "freno roto"),))
+    assert ctx.service.get_order(LEO, order.order_id) == anotada
+    ctx.clock.advance(timedelta(seconds=1))
+    comprobar_repetida(ctx, order.order_id, OrderReason.BREAKDOWN)
+    assert len(ctx.events()) == eventos
+
+
+@pytest.mark.parametrize("estado", [OrderStatus.CREATED, OrderStatus.WITHDRAWN, OrderStatus.IN_PROGRESS])
+def test_pedir_otra_vez_el_motivo_de_la_orden_se_rechaza(ctx, estado):
+    order = abrir(ctx)
+    if estado is not OrderStatus.CREATED:
+        order = avanzar(ctx, order, estado)
+    ctx.clock.advance(timedelta(seconds=1))
+    comprobar_repetida(ctx, order.order_id, OrderReason.LOW_BATTERY)
+
+
+def test_con_la_tarea_terminada_el_mismo_motivo_solo_cuenta_si_es_nuevo(ctx):
+    """Una batería que ha quedado mal, frente a un aviso de antes de la recarga que llega tarde."""
+    order = avanzar(ctx, abrir(ctx), OrderStatus.COMPLETED)
+    fin = order.task.completed_at
+    for tarde in (fin - timedelta(seconds=1), fin):
+        comprobar_repetida(ctx, order.order_id, OrderReason.LOW_BATTERY, tarde)
+    anotada = avisar(ctx, order.order_id, OrderReason.LOW_BATTERY, detected_at=fin + timedelta(seconds=1))
+    assert [n.reason for n in anotada.notices] == [OrderReason.LOW_BATTERY]
+
+
+def test_al_terminar_la_tarea_empieza_la_del_aviso(ctx):
+    order = avanzar(ctx, abrir(ctx), OrderStatus.IN_PROGRESS)
+    order = avisar(ctx, order.order_id, OrderReason.BREAKDOWN, "freno roto")
+    antes = {e.event_id for e in ctx.events()}
+    ctx.clock.advance(timedelta(minutes=30))
+    ana, ahora = Actor("ana", "maintenance", AHORA), ctx.clock.now()
+    cerrada = ctx.service.complete(ana, order.order_id, order.task.task_id, TaskResult.OK, "al 100 %")
+
+    # La recarga terminó bien, así que su tarea no queda cancelada.
+    assert cerrada == replace(
+        order, status=OrderStatus.REPLACED, updated_at=ahora, completed_by="ana", next_order_id=cerrada.next_order_id,
+        task=replace(order.task, status=TaskStatus.COMPLETED, completed_at=ahora, result=TaskResult.OK,
+                     verified_by="ana", notes="al 100 %"))
+    assert ctx.service.get_order(LEO, order.order_id) == cerrada
+    reparacion = ctx.service.get_order(LEO, cerrada.next_order_id)
+    task = reparacion.task
+    assert reparacion == replace(
+        order, order_id=reparacion.order_id, reason=OrderReason.BREAKDOWN, created_by="ana", created_at=ahora,
+        updated_at=ahora, description="freno roto", previous_order_id=order.order_id, notices=(),
+        task=Task(task.task_id, MaintenanceTask.REPAIR, TaskStatus.IN_PROGRESS, "ana", ahora, description="freno roto"))
+
+    # El vehículo no pasa por READY_FOR_SERVICE: desde ahí no admite otra tarea.
+    comunes = {"order_id": reparacion.order_id, "vehicle_id": "v1", "vehicle_type": "scooter", "zone_id": "triana",
+               "user_ref": "ana"}
+    assert {e.event_type: e.data for e in ctx.events() if e.event_id not in antes} == {
+        "MaintenanceOrderCreated": comunes | {"reason": "BREAKDOWN", "previous_order_id": order.order_id,
+                                              "previous_reason": "LOW_BATTERY"},
+        "MaintenanceTaskStarted": comunes | {"task_id": task.task_id, "task_type": "REPAIR"}}
+    comprobar_ocupado(ctx, reparacion.order_id)
+    avanzar(ctx, reparacion, OrderStatus.RETURNED)
+    abrir(ctx)
+
+
+def test_los_avisos_se_atienden_por_urgencia(ctx):
+    """Avería, batería y revisión, lleguen en el orden que lleguen. Cada uno, en su orden."""
+    order = avanzar(ctx, abrir(ctx, reason=OrderReason.BREAKDOWN), OrderStatus.IN_PROGRESS)
+    avisar(ctx, order.order_id, OrderReason.REVIEW_DUE)
+    avisar(ctx, order.order_id, OrderReason.LOW_BATTERY)
+    vistos = []
+    while True:
+        cerrada = verificar(ctx, order.order_id)
+        vistos.append((cerrada.reason, cerrada.status))
+        if cerrada.next_order_id is None:
+            break
+        ctx.clock.advance(timedelta(seconds=1))
+        order = ctx.service.get_order(LEO, cerrada.next_order_id)
+    assert vistos == [(OrderReason.BREAKDOWN, OrderStatus.REPLACED), (OrderReason.LOW_BATTERY, OrderStatus.REPLACED),
+                      (OrderReason.REVIEW_DUE, OrderStatus.COMPLETED)]
+    assert tipos(ctx.events()).count("MaintenanceCompleted") == 1
+
+
+def test_la_averia_va_antes_que_la_bateria(ctx):
+    order = avanzar(ctx, abrir(ctx, reason=OrderReason.REVIEW_DUE), OrderStatus.IN_PROGRESS)
+    avisar(ctx, order.order_id, OrderReason.LOW_BATTERY)
+    avisar(ctx, order.order_id, OrderReason.BREAKDOWN)
+    siguiente = ctx.service.get_order(LEO, verificar(ctx, order.order_id).next_order_id)
+    assert (siguiente.reason, [n.reason for n in siguiente.notices]) == (OrderReason.BREAKDOWN,
+                                                                         [OrderReason.LOW_BATTERY])
+
+
+def test_una_verificacion_fallida_conserva_los_avisos(ctx):
+    order = avanzar(ctx, abrir(ctx), OrderStatus.IN_PROGRESS)
+    anotada = avisar(ctx, order.order_id, OrderReason.REVIEW_DUE)
+    fallida = verificar(ctx, order.order_id, TaskResult.FAILED)
+    assert (fallida.status, fallida.notices) == (OrderStatus.IN_PROGRESS, anotada.notices)
+
+
+def test_pasar_a_reparacion_atiende_la_averia_avisada(ctx):
+    """No se repara dos veces, y los demás avisos pasan a la orden nueva."""
+    order = averiada(ctx, notas=None)
+    avisar(ctx, order.order_id, OrderReason.REVIEW_DUE)
+    avisar(ctx, order.order_id, OrderReason.BREAKDOWN, "freno roto")
+    reparacion = ctx.service.switch_to_repair(LEO, order.order_id)
+    assert (reparacion.description, [n.reason for n in reparacion.notices]) == ("freno roto", [OrderReason.REVIEW_DUE])
+    cerrada = verificar(ctx, reparacion.order_id)
+    assert ctx.service.get_order(LEO, cerrada.next_order_id).reason is OrderReason.REVIEW_DUE
+
+
+def test_un_aviso_con_la_orden_completada_abre_otra_al_devolver(ctx):
+    order = avanzar(ctx, abrir(ctx), OrderStatus.COMPLETED)
+    ctx.clock.advance(timedelta(seconds=1))
+    avisar(ctx, order.order_id, OrderReason.REVIEW_DUE)
+    order = avisar(ctx, order.order_id, OrderReason.BREAKDOWN, "freno roto")
+    antes = {e.event_id for e in ctx.events()}
+    ctx.clock.advance(timedelta(seconds=1))
+    ana, ahora = Actor("ana", "maintenance", AHORA), ctx.clock.now()
+    devuelta = ctx.service.return_to_service(ana, order.order_id, "vegueta")
+    assert devuelta == replace(order, status=OrderStatus.RETURNED, updated_at=ahora, returned_by="ana",
+                               zone_id="vegueta", next_order_id=devuelta.next_order_id)
+    assert ctx.service.get_order(LEO, order.order_id) == devuelta
+    siguiente = ctx.service.get_order(LEO, devuelta.next_order_id)
+    assert siguiente == replace(
+        order, order_id=siguiente.order_id, reason=OrderReason.BREAKDOWN, status=OrderStatus.CREATED, task=None,
+        created_by="ana", created_at=ahora, updated_at=ahora, zone_id="vegueta", description="freno roto",
+        withdrawn_by=None, completed_by=None, previous_order_id=order.order_id, notices=order.notices[:1])
+    comunes = {"vehicle_id": "v1", "vehicle_type": "scooter", "zone_id": "vegueta", "user_ref": "ana"}
+    assert {e.event_type: e.data for e in ctx.events() if e.event_id not in antes} == {
+        "VehicleReturnedToService": comunes | {"order_id": order.order_id},
+        "MaintenanceOrderCreated": comunes | {"order_id": siguiente.order_id, "reason": "BREAKDOWN"}}
+    comprobar_ocupado(ctx, siguiente.order_id)
+
+
+def test_la_orden_abierta_al_devolver_no_repite_el_motivo_de_la_anterior(ctx):
+    """La primera ya emitió su MaintenanceCompleted: contarla otra vez en la segunda la duplicaría."""
+    order = avanzar(ctx, abrir(ctx), OrderStatus.COMPLETED)
+    avisar(ctx, order.order_id, OrderReason.BREAKDOWN)
+    devuelta = ctx.service.return_to_service(LEO, order.order_id)
+    ctx.clock.advance(timedelta(seconds=1))
+    avanzar(ctx, ctx.service.get_order(LEO, devuelta.next_order_id), OrderStatus.COMPLETED)
+    completadas = [e.data for e in ctx.events() if e.event_type == "MaintenanceCompleted"]
+    assert [d["reason"] for d in completadas] == ["LOW_BATTERY", "BREAKDOWN"]
+    assert not any("previous_reason" in d for d in completadas)
+
+
+@pytest.mark.parametrize("devuelta", [True, False])
+def test_si_la_orden_abierta_se_cierra_a_la_vez_se_puede_repetir(ctx, monkeypatch, devuelta):
+    """Entre ver que hay una orden abierta y anotar en ella, otra petición la cierra: no se anota en una cerrada."""
+    if devuelta:
+        cerrada = avanzar(ctx, abrir(ctx), OrderStatus.RETURNED)
+    else:
+        order = averiada(ctx)
+        reparacion = ctx.service.switch_to_repair(LEO, order.order_id)
+        cerrada = ctx.service.get_order(LEO, order.order_id)
+    eventos = len(ctx.events())
+
+    def pedir():
+        return ctx.service.create_order(LEO, "v1", VehicleType.SCOOTER, "triana", OrderReason.REVIEW_DUE)
+
+    def ya_abierta(*_):
+        raise OrderAlreadyOpen(cerrada.order_id)
+    with monkeypatch.context() as m:
+        m.setattr(ctx.repository, "create_order", ya_abierta)
+        with pytest.raises(ConcurrentUpdate):
+            pedir()
+    assert ctx.service.get_order(LEO, cerrada.order_id) == cerrada and len(ctx.events()) == eventos
+    order, nueva = pedir()
+    assert nueva is devuelta
+    if not devuelta:
+        assert (order.order_id, [n.reason for n in order.notices]) == (reparacion.order_id, [OrderReason.REVIEW_DUE])
+
+
+@pytest.mark.parametrize("estado", [OrderStatus.IN_PROGRESS, OrderStatus.COMPLETED])
+def test_un_aviso_que_llega_a_la_vez_que_otra_accion_no_se_pierde(ctx, monkeypatch, estado):
+    """La acción leyó la orden antes del aviso: se rechaza, y al repetirla lo tiene en cuenta."""
+    order = avanzar(ctx, abrir(ctx), estado)
+    avisar(ctx, order.order_id, OrderReason.BREAKDOWN)
+    eventos = len(ctx.events())
+
+    def accion():
+        if estado is OrderStatus.IN_PROGRESS:
+            return ctx.service.complete(LEO, order.order_id, order.task.task_id, TaskResult.OK)
+        return ctx.service.return_to_service(LEO, order.order_id)
+    with monkeypatch.context() as m:
+        m.setattr(ctx.repository, "find_order", lambda _: order)
+        with pytest.raises(ConcurrentUpdate):
+            accion()
+    assert len(ctx.events()) == eventos
+    assert ctx.service.get_order(LEO, accion().next_order_id).reason is OrderReason.BREAKDOWN
+
+
+def test_avisos_simultaneos_del_mismo_motivo_se_anotan_una_vez(ctx):
+    order = abrir(ctx)
+
+    def intentar(n):
+        try:
+            return avisar(ctx, order.order_id, OrderReason.BREAKDOWN, f"aviso {n}")
+        except (ConcurrentUpdate, OrderAlreadyOpen):
+            return None
+    with ThreadPoolExecutor(8) as hilos:
+        [anotada] = [o for o in hilos.map(intentar, range(8)) if o]
+    assert len(anotada.notices) == 1 and ctx.service.get_order(LEO, order.order_id) == anotada
+
+
 def test_devolver_al_servicio_libera_el_vehiculo(ctx):
     order = abrir(ctx)
     for estado in (OrderStatus.WITHDRAWN, OrderStatus.IN_PROGRESS, OrderStatus.COMPLETED):
         avanzar(ctx, order, estado)
-        with pytest.raises(OrderAlreadyOpen):
-            abrir(ctx)
+        comprobar_ocupado(ctx, order.order_id)
     avanzar(ctx, order, OrderStatus.RETURNED)
     nueva = abrir(ctx)
     assert nueva.order_id != order.order_id
@@ -433,6 +667,7 @@ def test_solo_mantenimiento_y_admin(ctx):
     order = abrir(ctx)
     ana = Actor("ana", "user", AHORA)
     llamadas = [lambda: ctx.service.create_order(ana, "v2", VehicleType.BIKE, "z", OrderReason.BREAKDOWN),
+                lambda: ctx.service.create_order(ana, "v1", VehicleType.BIKE, "z", OrderReason.BREAKDOWN),
                 lambda: ctx.service.get_order(ana, order.order_id), lambda: ctx.service.list_orders(ana),
                 lambda: ctx.service.withdraw(ana, order.order_id),
                 lambda: ctx.service.start_task(ana, order.order_id),

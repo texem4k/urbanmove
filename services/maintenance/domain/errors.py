@@ -15,11 +15,12 @@ class OrderNotFound(MaintenanceError):
 
 
 class OrderAlreadyOpen(MaintenanceError):
-    """El vehículo ya tiene una orden abierta. Repetir la petición no sirve."""
+    """El vehículo ya tiene una orden abierta. A la API solo llega si lo que se pide ya está en ella: repetir la
+    petición no sirve."""
     code = "order_already_open"
 
     def __init__(self, order_id: str) -> None:
-        super().__init__("el vehículo ya tiene una orden de mantenimiento abierta")
+        super().__init__("el vehículo ya tiene una orden abierta o pendiente por ese motivo")
         self.order_id = order_id
 
 
