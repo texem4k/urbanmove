@@ -111,3 +111,27 @@ def test_parquet_solo_lee_los_rangos_necesarios():
     assert cols.num_rows == 20_000
     leidos = sum(fin - ini for ini, fin in reader.reads)
     assert leidos < len(data) // 2  # no se descargó el fichero entero
+
+
+@pytest.mark.parametrize("key", ["trusted/x", "curated/x"])
+def test_overwrite_rehace_lo_derivado(store, key):
+    store.put(key, b"1")
+    store.put(key, b"2", overwrite=True)
+    assert store.get(key) == b"2"
+    with pytest.raises(FileExistsError):  # sin pedirlo, sigue protegido
+        store.put(key, b"3")
+
+
+def test_raw_solo_admite_anadir(store):
+    store.put("raw/x", b"1", overwrite=True)  # clave nueva: se añade
+    with pytest.raises(FileExistsError):
+        store.put("raw/x", b"2", overwrite=True)
+    assert store.get("raw/x") == b"1"
+
+
+def test_raw_protegido_aunque_el_store_permita_overwrite():
+    s = InMemoryObjectStore(overwrite=True)
+    s.put("raw/x", b"1")
+    with pytest.raises(FileExistsError):
+        s.put("raw/x", b"2")
+    assert s.get("raw/x") == b"1"

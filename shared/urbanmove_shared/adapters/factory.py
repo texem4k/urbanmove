@@ -106,11 +106,8 @@ def build_object_store(settings: Settings) -> ObjectStore:
         return _MEMORY_STORE
     if not settings.data_bucket:
         raise ConfigError("Falta la variable de entorno obligatoria DATA_BUCKET")
-
-    #Se requiere los adapters S3 finales de AWS
-
-    #from .aws.s3_store import S3Store
-    #return S3Store(_boto_client(settings, "s3"), settings.data_bucket)
+    from .aws.s3_store import S3Store
+    return S3Store(_boto_client(settings, "s3"), settings.data_bucket)
 
 
 def build_clock(settings: Settings) -> Clock:
