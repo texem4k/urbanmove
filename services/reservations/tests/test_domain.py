@@ -235,6 +235,23 @@ def test_expire_due_respeta_el_limite(ctx):
     assert ctx.service.expire_due(limit=1) == 0
 
 
+def test_expire_due_se_para_al_acabar_el_plazo_y_la_siguiente_llamada_sigue(ctx, monkeypatch):
+    reservar(ctx)
+    reservar(ctx, PATIN)
+    ctx.clock.advance(TTL)
+    leer = ctx.clock.now
+
+    def lenta():  # cada reserva caducada "tarda" 6 s
+        ahora = leer()
+        ctx.clock.advance(timedelta(seconds=6))
+        return ahora
+    monkeypatch.setattr(ctx.clock, "now", lenta)
+
+    assert ctx.service.expire_due(plazo=timedelta(seconds=10)) == 1  # la segunda ya no cabe
+    assert ctx.service.expire_due(plazo=timedelta(seconds=10)) == 1
+    assert ctx.service.expire_due(plazo=timedelta(seconds=10)) == 0
+
+
 def test_expire_due_salta_lo_que_el_indice_aun_da_por_vencido_y_ya_no_lo_esta(ctx, monkeypatch):
     """El índice va por detrás: puede devolver una reserva ya cancelada. Se salta sin fallar."""
     cancelada = reservar(ctx)

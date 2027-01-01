@@ -24,10 +24,9 @@ from urbanmove_shared.adapters.jwt_verifier import JwtTokenVerifier
 from urbanmove_shared.config import ConfigError, Settings, env_int, env_secret, env_str
 from urbanmove_shared.consumer_loop import ConsumerWorker
 from urbanmove_shared.logging import configure_logging
-from urbanmove_shared.service_token import ServiceTokenVerifier
+from urbanmove_shared.service_token import ISSUER_RESERVATION_EXPIRATION, ServiceTokenVerifier
 
 SERVICE = "reservations"  # también la cola (<RESOURCE_PREFIX>reservations) y la tabla (<RESOURCE_PREFIX>reservations)
-EXPIRATION_ISSUER = "urbanmove-reservation-expiration"  # contrato con la Lambda L1
 
 
 def build_app(env: Mapping[str, str] | None = None) -> FastAPI:
@@ -52,8 +51,8 @@ def build_app(env: Mapping[str, str] | None = None) -> FastAPI:
     service = ReservationService(reservations, HttpVehicleCatalog(http), build_publisher(settings), clock,
                                  timedelta(seconds=ttl))
     worker = ConsumerWorker(build_consumer(settings, SERVICE), handler(service), nombre=f"{SERVICE}-events")
-    return create_app(service, JwtTokenVerifier(jwt_key, clock),
-                      ServiceTokenVerifier(expiration_key, EXPIRATION_ISSUER, clock), worker, al_parar=[http.close])
+    l1 = ServiceTokenVerifier(expiration_key, ISSUER_RESERVATION_EXPIRATION, clock)
+    return create_app(service, JwtTokenVerifier(jwt_key, clock), l1, worker, al_parar=[http.close])
 
 
 def main() -> None:

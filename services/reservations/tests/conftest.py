@@ -11,13 +11,12 @@ from services.reservations.api import create_app
 from services.reservations.domain.errors import VehicleNotFound
 from services.reservations.domain.model import VehicleInfo
 from services.reservations.domain.service import ReservationService
-from services.reservations.main import EXPIRATION_ISSUER
 from urbanmove_shared.adapters.jwt_verifier import JwtTokenVerifier
 from urbanmove_shared.adapters.memory.clock import FixedClock
 from urbanmove_shared.adapters.memory.outbox_table import InMemoryTransactionalTable
 from urbanmove_shared.adapters.memory.sqs_consumer import InMemoryBus
 from urbanmove_shared.ports import Actor
-from urbanmove_shared.service_token import ServiceTokenSigner, ServiceTokenVerifier
+from urbanmove_shared.service_token import ISSUER_RESERVATION_EXPIRATION, ServiceTokenSigner, ServiceTokenVerifier
 
 CLAVE_JWT = "j" * 32
 CLAVE_L1 = "e" * 32
@@ -66,7 +65,7 @@ def ctx():
 @pytest.fixture
 def client(ctx):
     return TestClient(create_app(ctx.service, JwtTokenVerifier(CLAVE_JWT, ctx.clock),
-                                 ServiceTokenVerifier(CLAVE_L1, EXPIRATION_ISSUER, ctx.clock)))
+                                 ServiceTokenVerifier(CLAVE_L1, ISSUER_RESERVATION_EXPIRATION, ctx.clock)))
 
 
 @pytest.fixture
@@ -83,6 +82,6 @@ def auth(ctx):
 @pytest.fixture
 def l1(ctx):
     """Cabecera con el token de servicio de L1."""
-    def crear(key=CLAVE_L1, issuer=EXPIRATION_ISSUER):
+    def crear(key=CLAVE_L1, issuer=ISSUER_RESERVATION_EXPIRATION):
         return {"X-Service-Token": ServiceTokenSigner(key, issuer, ctx.clock).sign()}
     return crear

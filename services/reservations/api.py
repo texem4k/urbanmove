@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from http import HTTPStatus
 from typing import Annotated
 from uuid import UUID
@@ -31,6 +31,9 @@ _ESTADOS = {Forbidden: 403, ReservationNotFound: 404, VehicleNotFound: 404, Vehi
 # L1 llama cada minuto: lo que no quepa, en la siguiente. Una vencida sin marcar no bloquea su vehículo
 # (la caduca quien lo reserve), solo retrasa que Disponibilidad lo vuelva a mostrar libre.
 EXPIRACIONES_POR_LLAMADA = 500
+# Si hay muchas acumuladas, caducar 500 de una en una puede tardar más de lo que L1 espera la respuesta
+# (12 s, lambdas/reservation_expiration/handler.py): se para antes y devuelve las que lleva.
+PLAZO_EXPIRACION = timedelta(seconds=10)
 
 
 class ReservationRequest(BaseModel):
@@ -180,7 +183,7 @@ def create_app(service: ReservationService, tokens: TokenVerifier, expiration_to
     @app.post("/reservations/expire-due", responses=_errores(401))
     def expire_due(_: Annotated[None, Depends(solo_l1)]) -> ExpiredResponse:
         """Caduca las reservas vencidas. Solo lo llama la Lambda L1, cada minuto, con su token de servicio."""
-        return ExpiredResponse(expired=service.expire_due(EXPIRACIONES_POR_LLAMADA))
+        return ExpiredResponse(expired=service.expire_due(EXPIRACIONES_POR_LLAMADA, PLAZO_EXPIRACION))
 
     @app.get("/reservations/{reservation_id}", responses=_errores(401, 404))
     def get_reservation(reservation_id: UUID, actor: ActorActual) -> ReservationResponse:

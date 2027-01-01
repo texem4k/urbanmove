@@ -21,7 +21,7 @@ Documentación interactiva en `/docs` con el servicio arrancado. Todo, salvo `/h
 | `GET /reservations/{id}` | Leer una reserva | Quien la hizo |
 | `POST /reservations/{id}/confirm` | Confirmar una reserva `PENDING` | Quien la hizo |
 | `DELETE /reservations/{id}` | Cancelar una reserva activa. Repetirla no falla | Quien la hizo |
-| `POST /reservations/expire-due` | Caducar las reservas vencidas, como mucho 500 por llamada; las demás, en la siguiente | Solo L1, con su token de servicio en `X-Service-Token` |
+| `POST /reservations/expire-due` | Caducar las reservas vencidas, como mucho 500 por llamada y parando a los 10 s (`PLAZO_EXPIRACION` en `api.py`, por debajo de lo que L1 espera la respuesta); las demás, en la siguiente | Solo L1, con su token de servicio en `X-Service-Token` |
 | `GET /health` | Comprobar que el servicio responde. 503 si el consumidor de eventos no funciona | Cualquiera |
 
 La reserva de otra persona responde 404, no 403: así no se revela que existe.
@@ -112,7 +112,7 @@ Solo las reservas tienen esos atributos, así que los índices no contienen nada
 
 Las comunes (`RESOURCE_PREFIX`, `AWS_REGION`, `LOG_LEVEL`...) están en `shared/urbanmove_shared/config.py`. Con `aws`, las claves se rechazan si son los valores públicos de `.env.example`.
 
-**Token de L1:** lo firma y lo verifica `shared/urbanmove_shared/service_token.py`, con el emisor `urbanmove-reservation-expiration` (`EXPIRATION_ISSUER` en `main.py`). Dura 60 s; se firma uno por llamada.
+**Token de L1:** lo firma y lo verifica `shared/urbanmove_shared/service_token.py`, con el emisor `urbanmove-reservation-expiration` (`ISSUER_RESERVATION_EXPIRATION`, en ese mismo módulo). Dura 60 s; se firma uno por llamada.
 
 ## Arrancar y probar
 
