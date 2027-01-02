@@ -1,7 +1,7 @@
 """API HTTP de Mantenimiento: traduce HTTP <-> dominio."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from http import HTTPStatus
 from typing import Annotated
 
@@ -9,7 +9,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException
 
@@ -22,10 +22,13 @@ from services.maintenance.domain.service import MaintenanceService
 from urbanmove_shared.logging import get_correlation_id, get_logger
 from urbanmove_shared.middleware import CORRELATION_HEADER, BodyLimit, CorrelationId
 from urbanmove_shared.ports import Actor, InvalidToken, TokenVerifier
+from urbanmove_shared.service_token import InvalidServiceToken, ServiceTokenVerifier
 
 _ESTADOS = {OrderNotFound: 404, VehicleNotFound: 404, OrderAlreadyOpen: 409, InvalidTransition: 409,
             ConcurrentUpdate: 409, VehicleNotWithdrawable: 409, TaskChanged: 409, RepairNotAllowed: 409,
             Forbidden: 403, AvailabilityUnavailable: 503}
+# Quién firma lo que pide L2. No es una persona: nunca ha introducido una contraseña.
+DETECTOR = Actor("maintenance-detector", "maintenance", datetime.min.replace(tzinfo=timezone.utc))
 logger = get_logger(__name__)
 
 
@@ -150,13 +153,27 @@ def autenticar(
     return request.app.state.tokens.verify_access(cabecera.credentials)
 
 
+def autenticar_o_l2(
+    request: Request,
+    cabecera: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))],
+    token: Annotated[str | None, Depends(APIKeyHeader(name="X-Service-Token", auto_error=False))],
+) -> Actor:
+    """Con token de servicio, es L2; si no, una persona. Un token de servicio malo no se ignora aunque el otro valga."""
+    if token is None:
+        return autenticar(request, cabecera)
+    request.app.state.detector_tokens.verify(token)
+    return DETECTOR
+
+
 # A nivel de módulo: con `from __future__ import annotations`, FastAPI no resuelve nombres locales.
 ActorActual = Annotated[Actor, Depends(autenticar)]
+ActorOL2 = Annotated[Actor, Depends(autenticar_o_l2)]
 
 
-def create_app(service: MaintenanceService, tokens: TokenVerifier) -> FastAPI:
+def create_app(service: MaintenanceService, tokens: TokenVerifier, detector_tokens: ServiceTokenVerifier) -> FastAPI:
     app = FastAPI(title="UrbanMove - Mantenimiento", version="1.0.0")
     app.state.tokens = tokens
+    app.state.detector_tokens = detector_tokens
     app.add_middleware(BodyLimit)
     app.add_middleware(CorrelationId)  # el último añadido es el más externo
 
@@ -172,6 +189,10 @@ def create_app(service: MaintenanceService, tokens: TokenVerifier) -> FastAPI:
     async def sin_autenticar(_: Request, exc: InvalidToken) -> JSONResponse:
         return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=401,
                             headers={"WWW-Authenticate": "Bearer"})
+
+    @app.exception_handler(InvalidServiceToken)
+    async def servicio_no_valido(_: Request, exc: InvalidServiceToken) -> JSONResponse:
+        return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=401)
 
     @app.exception_handler(RequestValidationError)
     async def peticion_invalida(_: Request, exc: RequestValidationError) -> JSONResponse:
@@ -199,11 +220,13 @@ def create_app(service: MaintenanceService, tokens: TokenVerifier) -> FastAPI:
 
     @app.post("/maintenance/orders", status_code=201, responses=_errores(401, 403, 409) | {
         200: {"model": OrderResponse, "description": "El vehículo ya tenía una orden abierta: es la que se devuelve."}})
-    def create_order(body: OrderCreate, actor: ActorActual, response: Response) -> OrderResponse:
+    def create_order(body: OrderCreate, actor: ActorOL2, response: Response) -> OrderResponse:
         """Abre una orden (201). Solo puede haber una abierta por vehículo: si ya la hay, la devuelve (200) con lo que
         se pide apuntado en `notices`, y la orden nueva se abre al acabar esa. Si el motivo ya está en
         `notices` o es el de la orden abierta, responde 409 `order_already_open`. El de la orden abierta sí se apunta si
-        está en COMPLETED y el problema se detectó después de terminar la tarea."""
+        está en COMPLETED y el problema se detectó después de terminar la tarea.
+
+        Es la única acción que también admite el token de servicio de L2 (`X-Service-Token`)."""
         order, nueva = service.create_order(actor, str(body.vehicle_id), body.vehicle_type, str(body.zone_id),
                                             body.reason, body.description, body.detected_at)
         if not nueva:

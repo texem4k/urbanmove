@@ -91,17 +91,6 @@ def test_una_sola_orden_abierta_por_vehiculo(ctx):
 
 def test_dos_altas_simultaneas_solo_gana_una(ctx):
     """Las demás se rechazan con la orden que ha abierto la primera."""
-def _sin_hilos_en_moto(request) -> None:
-    """moto no es seguro con varios hilos: a veces deja ganar a dos y otras falla por dentro
-    ("dictionary changed size during iteration"). En DynamoDB real solo gana una; aquí lo prueba la
-    tabla en memoria, que tiene candado. La condición en secuencia sí se prueba también contra moto.
-    """
-    if request.node.callspec.params["ctx"] == "dynamodb":
-        pytest.skip("moto no admite escrituras concurrentes desde varios hilos")
-
-
-def test_dos_altas_simultaneas_solo_gana_una(ctx, request):
-    _sin_hilos_en_moto(request)
     def intentar(_):
         try:
             return ctx.service.create_order(LEO, "v1", VehicleType.BIKE, "triana", OrderReason.BREAKDOWN)
@@ -641,8 +630,7 @@ def test_cada_accion_solo_desde_su_estado(ctx, estado):
     assert len(ctx.events()) == eventos
 
 
-def test_dos_retiradas_simultaneas_solo_gana_una(ctx, request):
-    _sin_hilos_en_moto(request)
+def test_dos_retiradas_simultaneas_solo_gana_una(ctx):
     order = abrir(ctx)
 
     def intentar(_):

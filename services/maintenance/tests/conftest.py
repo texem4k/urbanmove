@@ -18,8 +18,10 @@ from urbanmove_shared.adapters.memory.clock import FixedClock
 from urbanmove_shared.adapters.memory.outbox_table import InMemoryTransactionalTable
 from urbanmove_shared.adapters.memory.sqs_consumer import InMemoryBus
 from urbanmove_shared.envelope import Envelope
+from urbanmove_shared.service_token import ISSUER_MAINTENANCE_DETECTOR, ServiceTokenSigner, ServiceTokenVerifier
 
 CLAVE_JWT = "j" * 32
+CLAVE_L2 = "d" * 32
 TABLA = "um-maintenance"
 
 
@@ -84,7 +86,8 @@ def ctx(request):
 
 @pytest.fixture
 def client(ctx):
-    return TestClient(create_app(ctx.service, JwtTokenVerifier(CLAVE_JWT, ctx.clock)))
+    return TestClient(create_app(ctx.service, JwtTokenVerifier(CLAVE_JWT, ctx.clock),
+                                 ServiceTokenVerifier(CLAVE_L2, ISSUER_MAINTENANCE_DETECTOR, ctx.clock)))
 
 
 @pytest.fixture
@@ -95,4 +98,12 @@ def auth(ctx):
                   "auth_time": int(ctx.clock.now().timestamp()),
                   "exp": ctx.clock.now() + timedelta(minutes=15)} | cambios
         return {"Authorization": f"Bearer {jwt.encode(claims, key, algorithm='HS256')}"}
+    return crear
+
+
+@pytest.fixture
+def auth_l2(ctx):
+    """Cabecera con el token de servicio de L2; los argumentos permiten estropearlo."""
+    def crear(key=CLAVE_L2, issuer=ISSUER_MAINTENANCE_DETECTOR):
+        return {"X-Service-Token": ServiceTokenSigner(key, issuer, ctx.clock).sign()}
     return crear

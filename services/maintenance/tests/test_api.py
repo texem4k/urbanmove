@@ -16,6 +16,7 @@ from urbanmove_shared.config import ConfigError
 VEHICULO = "30000000-0000-4000-8000-000000000001"
 TRIANA = "10000000-0000-4000-8000-000000000001"
 VEGUETA = "10000000-0000-4000-8000-000000000002"
+CLAVES = {"JWT_SIGNING_KEY": "j" * 32, "DETECTOR_TOKEN_KEY": "d" * 32}
 OTRA_TAREA = "40000000-0000-4000-8000-000000000001"
 ORDEN = {"vehicle_id": VEHICULO, "vehicle_type": "scooter", "zone_id": TRIANA, "reason": "LOW_BATTERY"}
 
@@ -262,6 +263,41 @@ def test_orden_inexistente(client, auth):
         assert (resp.status_code, resp.json()["code"]) == (404, "order_not_found")
 
 
+def test_l2_pide_ordenes_con_su_token_de_servicio(client, auth, auth_l2, ctx):
+    resp = client.post("/maintenance/orders", json=ORDEN, headers=auth_l2())
+    assert (resp.status_code, resp.json()["created_by"]) == (201, "maintenance-detector")
+    assert ctx.events()[0].data["user_ref"] == "maintenance-detector"
+    averia = ORDEN | {"reason": "BREAKDOWN"}
+    for esperado in (200, 409):
+        assert client.post("/maintenance/orders", json=averia, headers=auth_l2()).status_code == esperado
+
+
+def test_l2_solo_puede_pedir_ordenes(client, auth, auth_l2):
+    url = "/maintenance/orders/" + client.post("/maintenance/orders", json=ORDEN, headers=auth()).json()["order_id"]
+    for resp in (client.get("/maintenance/orders", headers=auth_l2()), client.get(url, headers=auth_l2()),
+                 client.post(f"{url}/complete", json={"task_id": OTRA_TAREA, "result": "OK"}, headers=auth_l2()),
+                 *[client.post(f"{url}/{accion}", headers=auth_l2())
+                   for accion in ("withdraw", "start-task", "switch-to-repair", "return-to-service")]):
+        assert (resp.status_code, resp.json()["code"]) == (401, "invalid_token")
+    assert client.get(url, headers=auth()).json()["status"] == "CREATED"
+
+
+def test_token_de_servicio_no_valido(client, auth, auth_l2, ctx):
+    caducado = auth_l2()
+    ctx.clock.advance(timedelta(seconds=61))
+    usuario = auth(role="admin")
+    malos = [caducado, auth_l2(key="x" * 32), auth_l2(key="j" * 32), auth_l2(issuer="urbanmove-reservation-expiration"),
+             {"X-Service-Token": "nada"}, {"X-Service-Token": usuario["Authorization"].removeprefix("Bearer ")},
+             usuario | {"X-Service-Token": "nada"}]  # no se ignora aunque el de usuario valga
+    for cabeceras in malos:
+        resp = client.post("/maintenance/orders", json=ORDEN, headers=cabeceras)
+        assert (resp.status_code, resp.json()["code"]) == (401, "invalid_service_token")
+    como_usuario = {"Authorization": f"Bearer {auth_l2()['X-Service-Token']}"}
+    resp = client.post("/maintenance/orders", json=ORDEN, headers=como_usuario)
+    assert (resp.status_code, resp.json()["code"]) == (401, "invalid_token")
+    assert ctx.events() == []
+
+
 def test_autenticacion_y_rol(client, auth, ctx):
     malos = [{}, auth(key="x" * 32), auth(type="refresh"), auth(iss="otro"), auth(exp=ctx.clock.now())]
     for cabeceras in malos:
@@ -282,16 +318,30 @@ def test_el_evento_hereda_el_id_de_correlacion(client, auth, ctx):
 @pytest.mark.parametrize("backend", ["memory", "aws"])
 def test_arranque(backend, dynamodb):
     reset_memory_bus()
-    app = build_app({"BACKEND": backend, "JWT_SIGNING_KEY": "j" * 32, "AVAILABILITY_URL": "http://availability"})
+    app = build_app(CLAVES | {"BACKEND": backend, "AVAILABILITY_URL": "http://availability"})
     assert TestClient(app).get("/health").json() == {"status": "ok"}
 
 
+@pytest.mark.parametrize("nombre", CLAVES)
+@pytest.mark.parametrize("backend, valor", [
+    ("memory", ""), ("memory", "corta"), ("aws", ""), ("aws", "clave-solo-para-desarrollo-local-no-usar-en-aws"),
+    ("aws", "detector-solo-para-desarrollo-local-no-usar-en-aws")])
+def test_no_arranca_sin_claves_seguras(nombre, backend, valor):
+    with pytest.raises(ConfigError, match=nombre):
+        build_app(CLAVES | {"BACKEND": backend, "AVAILABILITY_URL": "http://availability", nombre: valor})
+
+
+def test_la_clave_de_l2_no_puede_ser_la_de_los_usuarios():
+    """Quien la tuviera podría fabricar tokens de administrador."""
+    with pytest.raises(ConfigError, match="distinta"):
+        build_app({"BACKEND": "memory", "JWT_SIGNING_KEY": "j" * 32, "DETECTOR_TOKEN_KEY": "j" * 32})
+
+
 def test_disponibilidad_solo_se_puede_omitir_en_memoria(dynamodb, auth):
-    env = {"JWT_SIGNING_KEY": "j" * 32}
     with pytest.raises(ConfigError, match="AVAILABILITY_URL"):
-        build_app(env | {"BACKEND": "aws"})
+        build_app(CLAVES | {"BACKEND": "aws"})
     reset_memory_bus()
-    assert TestClient(build_app(env | {"BACKEND": "memory"})).get("/health").status_code == 200
+    assert TestClient(build_app(CLAVES | {"BACKEND": "memory"})).get("/health").status_code == 200
 
 
 def test_disponibilidad_caida(auth, ctx):
@@ -299,8 +349,7 @@ def test_disponibilidad_caida(auth, ctx):
     reset_memory_bus()
     with socket.create_server(("127.0.0.1", 0)) as servidor:
         puerto = servidor.getsockname()[1]  # al salir queda cerrado: nadie contesta
-    client = TestClient(build_app({"BACKEND": "memory", "JWT_SIGNING_KEY": "j" * 32,
-                                   "AVAILABILITY_URL": f"http://127.0.0.1:{puerto}"}))
+    client = TestClient(build_app(CLAVES | {"BACKEND": "memory", "AVAILABILITY_URL": f"http://127.0.0.1:{puerto}"}))
     cabecera = auth(exp=datetime.now(timezone.utc) + timedelta(minutes=5))
     url = "/maintenance/orders/" + client.post("/maintenance/orders", json=ORDEN, headers=cabecera).json()["order_id"]
     resp = client.post(f"{url}/withdraw", headers=cabecera)

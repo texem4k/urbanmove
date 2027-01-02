@@ -24,7 +24,7 @@ Si la verificación de una recarga o una revisión falla, `switch-to-repair` cie
 
 ## API
 
-Documentación interactiva en `/docs` con el servicio arrancado. Todo, salvo `/health`, necesita un token de acceso de Identidad con rol `maintenance` o `admin`.
+Documentación interactiva en `/docs` con el servicio arrancado. Todo, salvo `/health`, necesita un token de acceso de Identidad con rol `maintenance` o `admin`. `POST /maintenance/orders` admite también el token de servicio de L2 en la cabecera `X-Service-Token`; en lo que pide L2, `created_by` y el `user_ref` de los eventos son `maintenance-detector`.
 
 | Endpoint | Para qué |
 | :--- | :--- |
@@ -61,6 +61,7 @@ Todos tienen la forma `{"detail": ..., "code": ...}`. Los clientes deben decidir
 | Estado | `code` | Qué hacer |
 | :--- | :--- | :--- |
 | 401 | `invalid_token` | Renovar el token o volver a iniciar sesión |
+| 401 | `invalid_service_token` | Solo en `POST /maintenance/orders`: L2 y Mantenimiento no tienen la misma `DETECTOR_TOKEN_KEY` |
 | 403 | `forbidden` | Hace falta el rol `maintenance` o `admin` |
 | 404 | `order_not_found` | La orden no existe |
 | 404 | `vehicle_not_found` | Disponibilidad no conoce el vehículo |
@@ -111,8 +112,11 @@ Además necesita Streams con `NEW_IMAGE` y TTL sobre `ttl`, como todas las que u
 | :--- | :--- | :--- |
 | `BACKEND` | Sí | — (`memory` o `aws`) |
 | `AVAILABILITY_URL` | Sí (con `BACKEND` en `aws`) | — Link a la API de disponibilidad para consultar estado de recursos |
-| `JWT_SIGNING_KEY` | Sí | — La misma que Identidad |
+| `JWT_SIGNING_KEY` | Sí | — La misma que Identidad. Mínimo 32 bytes |
+| `DETECTOR_TOKEN_KEY` | Sí | — La misma que L2, y propia de esta pareja: Mantenimiento no arranca si coincide con `JWT_SIGNING_KEY`. Mínimo 32 bytes |
 | `HOST`, `PORT` | No | `127.0.0.1`, `8000`. En un contenedor, `HOST=0.0.0.0` |
+
+Con `BACKEND=aws` no arranca si una de las dos claves es la de `.env.example`, que es pública.
 
 Las comunes (`RESOURCE_PREFIX`, `AWS_REGION`, `LOG_LEVEL`...) están en `shared/urbanmove_shared/config.py`.
 
@@ -123,6 +127,7 @@ Desde la raíz del repo, en PowerShell:
 ```powershell
 pip install -e "shared[test]" httpx -r services/maintenance/requirements.txt
 $env:BACKEND = "memory"; $env:PORT = "8002"; $env:JWT_SIGNING_KEY = "clave-solo-para-desarrollo-local-123"
+$env:DETECTOR_TOKEN_KEY = "detector-local-para-pruebas-12345"
 python -m services.maintenance.main
 ```
 
@@ -134,5 +139,4 @@ python -m pytest services/maintenance
 
 ## Pendiente
 
-- **Lambda `maintenance-detector` (L2):** abre las órdenes automáticas y anota los avisos. Falta que Mantenimiento acepte su token de servicio (ver [how_to_use](../../docs/how_to_use.md)).
 - **`BACKEND=aws`:** el repositorio de DynamoDB funciona contra `moto`, pero aún no se ha probado en AWS.

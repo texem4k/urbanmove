@@ -1,7 +1,7 @@
 """Arranque: lee la configuración y conecta los adaptadores.
 
-En local necesita BACKEND=memory, PORT=8002 y la misma JWT_SIGNING_KEY con la que arranca
-Identidad. Desde la raíz del repo: python -m services.maintenance.main
+En local necesita BACKEND=memory, PORT=8002, la misma JWT_SIGNING_KEY con la que arranca Identidad y una
+DETECTOR_TOKEN_KEY. Desde la raíz del repo: python -m services.maintenance.main
 AVAILABILITY_URL es la dirección de Disponibilidad. Sin ella, y solo en local, se da por hecho que
 todos los vehículos se pueden retirar.
 """
@@ -18,8 +18,9 @@ from services.maintenance.domain.service import MaintenanceService
 from services.maintenance.ports import MaintenanceRepository, VehicleStateReader
 from urbanmove_shared.adapters.factory import build_clock, build_dynamodb_client, build_transactional_table
 from urbanmove_shared.adapters.jwt_verifier import JwtTokenVerifier
-from urbanmove_shared.config import Settings, env_int, env_str
+from urbanmove_shared.config import ConfigError, Settings, env_int, env_secret, env_str
 from urbanmove_shared.logging import configure_logging, get_logger
+from urbanmove_shared.service_token import ISSUER_MAINTENANCE_DETECTOR, ServiceTokenVerifier
 
 
 def build_repository(settings: Settings) -> MaintenanceRepository:
@@ -50,9 +51,14 @@ def build_app(env: Mapping[str, str] | None = None) -> FastAPI:
     settings = Settings.from_env({"SERVICE_NAME": "maintenance", **env})
     configure_logging(settings)
     clock = build_clock(settings)
-    tokens = JwtTokenVerifier(env_str(env, "JWT_SIGNING_KEY"), clock)
+    # La primera es con la que Identidad firma los tokens de usuario; la segunda, solo de Mantenimiento y L2.
+    jwt_key = env_secret(env, "JWT_SIGNING_KEY", settings.backend, obligatorio=True)
+    detector_key = env_secret(env, "DETECTOR_TOKEN_KEY", settings.backend, obligatorio=True)
+    if detector_key == jwt_key:
+        raise ConfigError("DETECTOR_TOKEN_KEY debe ser distinta de JWT_SIGNING_KEY")
     service = MaintenanceService(build_repository(settings), build_vehicles(settings, env), clock)
-    return create_app(service, tokens)
+    return create_app(service, JwtTokenVerifier(jwt_key, clock),
+                      ServiceTokenVerifier(detector_key, ISSUER_MAINTENANCE_DETECTOR, clock))
 
 
 def main() -> None:
