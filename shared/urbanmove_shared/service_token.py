@@ -14,6 +14,8 @@ import jwt
 
 from urbanmove_shared.ports import Clock
 
+ISSUER_MAINTENANCE_DETECTOR = "urbanmove-maintenance-detector"  # L2 -> Mantenimiento (`DETECTOR_TOKEN_KEY`)
+
 ALGORITHM = "HS256"
 TYPE = "service"
 LONGITUD_MINIMA_CLAVE = 32  # bytes

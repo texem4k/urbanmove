@@ -59,6 +59,7 @@ SECRETOS_DE_EJEMPLO = frozenset({
     "seudonimos-solo-para-desarrollo-local-no-usar-en-aws",
     "token-de-servicio-solo-para-desarrollo-local-no-usar-en-aws",
     "expiracion-solo-para-desarrollo-local-no-usar-en-aws",
+    "detector-solo-para-desarrollo-local-no-usar-en-aws",
 })
 LONGITUD_MINIMA_SECRETO = 32  # bytes
 
