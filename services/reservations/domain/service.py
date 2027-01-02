@@ -98,15 +98,18 @@ class ReservationService:
             if actual is None or actual.status != ReservationStatus.CANCELLED:
                 raise
 
-    def expire_due(self, limit: int = 100) -> int:
+    def expire_due(self, limit: int = 100, plazo: timedelta | None = None) -> int:
         """Caduca las reservas vencidas (lo llama L1 cada minuto) y devuelve cuántas.
 
         Cada una se vuelve a leer antes de cambiarla: si otra petición la cambió entretanto, se deja
-        para la siguiente llamada. Repetirlo no caduca nada dos veces.
+        para la siguiente llamada. Repetirlo no caduca nada dos veces. Con `plazo`, deja de caducar en
+        cuanto ha pasado ese tiempo y devuelve las que lleva: las demás, en la siguiente llamada.
         """
         ahora = self._clock.now()
         caducadas = 0
         for reservation_id in self._reservations.due(ahora, limit):
+            if plazo is not None and self._clock.now() - ahora >= plazo:
+                break
             before = self._reservations.get(reservation_id)
             if before is None or not before.overdue(ahora):
                 continue

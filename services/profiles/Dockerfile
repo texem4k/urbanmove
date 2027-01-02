@@ -9,9 +9,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_
 WORKDIR /app
 
 # Primero las dependencias: si solo cambia el código, esta capa se reutiliza. Del lock, con las indirectas
-# también fijas (setuptools incluido), y sin que pip pueda añadir nada que no esté en él.
+# también fijas (setuptools incluido), sin que pip pueda añadir nada que no esté en él y comprobando el hash
+# de cada fichero descargado.
 COPY services/profiles/requirements.lock services/profiles/requirements.lock
-RUN pip install --no-deps -r services/profiles/requirements.lock && pip check
+RUN pip install --no-deps --require-hashes -r services/profiles/requirements.lock && pip check
 # shared se monta solo para instalarlo, así su código fuente no queda en la imagen.
 # Sin extras ni aislamiento: sus dependencias ya están arriba, y así no descarga otro setuptools.
 RUN --mount=type=bind,source=shared,target=/tmp/shared,rw pip install --no-deps --no-build-isolation /tmp/shared

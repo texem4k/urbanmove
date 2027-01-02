@@ -1,0 +1,3 @@
+# Solo para los tests (la CI lo instala con --no-deps): el test del TTL arranca el Reservas real, con las
+# mismas versiones que su imagen.
+-r ../../services/reservations/requirements.lock

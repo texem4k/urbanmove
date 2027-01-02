@@ -3,7 +3,7 @@ from datetime import timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from services.reservations.api import create_app
+from services.reservations.api import EXPIRACIONES_POR_LLAMADA, PLAZO_EXPIRACION, create_app
 from services.reservations.domain.errors import AvailabilityUnavailable
 from services.reservations.tests.conftest import BICI, CLAVE_JWT, CLAVE_L1, PATIN, TTL, ZONA
 from urbanmove_shared.adapters.jwt_verifier import JwtTokenVerifier
@@ -126,6 +126,13 @@ def test_expire_due_solo_con_el_token_de_l1(client, auth, l1, ctx):
     respuesta = client.post("/reservations/expire-due", headers=l1())
     assert respuesta.status_code == 200 and respuesta.json() == {"expired": 2}
     assert client.post("/reservations/expire-due", headers=l1()).json() == {"expired": 0}
+
+
+def test_expire_due_caduca_con_limite_y_plazo(client, l1, ctx, monkeypatch):
+    llamadas = []
+    monkeypatch.setattr(ctx.service, "expire_due", lambda *args: llamadas.append(args) or 0)
+    client.post("/reservations/expire-due", headers=l1())
+    assert llamadas == [(EXPIRACIONES_POR_LLAMADA, PLAZO_EXPIRACION)]  # que cabe en la espera de L1: test_ttl.py de L1
 
 
 def test_health(ctx):

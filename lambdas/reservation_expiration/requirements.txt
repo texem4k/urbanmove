@@ -1,0 +1,5 @@
+# Dependencias directas, con las mismas versiones que Reservas. El zip (tools/ci/package_lambda.sh) y la CI
+# instalan requirements.lock, que fija también las indirectas: al cambiar algo aquí, regenerarlo con
+# tools/ci/lock.sh lambdas/reservation_expiration (ver docs/dependencies.md). boto3 no: no lo usa.
+httpx==0.29.0
+PyJWT==2.15.1

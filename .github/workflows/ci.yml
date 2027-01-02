@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       lista: ${{ steps.buscar.outputs.lista }}
+      lambdas: ${{ steps.buscar.outputs.lambdas }}
     steps:
       - uses: actions/checkout@v4
       - id: buscar
@@ -28,6 +29,11 @@ jobs:
                     [ -n "$(find "$d/tests" -name 'test_*.py' 2>/dev/null)" ] && echo "$d"
                   done | jq -R . | jq -sc .)
           echo "lista=$lista" >> "$GITHUB_OUTPUT"
+          # Las Lambdas que ya se empaquetan (job lambdas): las que tienen requirements.lock.
+          lambdas=$(for f in lambdas/*/requirements.lock; do
+                      [ -f "$f" ] && basename "$(dirname "$f")"
+                    done | jq -R . | jq -sc .)
+          echo "lambdas=$lambdas" >> "$GITHUB_OUTPUT"
 
   tests:
     # Un entorno por batería: si a un servicio le falta una dependencia, no la tapa la de otro.
@@ -47,20 +53,48 @@ jobs:
           cache-dependency-path: |
             shared/pyproject.toml
             services/*/requirements*.*
+            lambdas/*/requirements*.*
       - name: Dependencias
         run: |
           python -m pip install --upgrade pip
           dir="${{ matrix.dir }}"
           if [ -f "$dir/requirements.lock" ]; then
-            # Las mismas versiones que la imagen; luego, lo que solo necesitan los tests.
-            pip install --no-deps -r "$dir/requirements.lock"
-            [ -f "$dir/requirements-test.txt" ] && pip install --no-deps -r "$dir/requirements-test.txt"
+            # Las mismas versiones que la imagen, comprobando sus hashes; luego, lo que solo necesitan los tests
+            # (otros locks, también con hashes).
+            pip install --no-deps --require-hashes -r "$dir/requirements.lock"
+            if [ -f "$dir/requirements-test.txt" ]; then
+              pip install --no-deps --require-hashes -r "$dir/requirements-test.txt"
+            fi
             pip install -e "shared[test]"
           else
             pip install -e "shared[test,web,aws]"  # servicios sin requirements propios
           fi
       - name: Tests
         run: python -m pytest -q -p no:cacheprovider "${{ matrix.dir }}"  # sin tests, pytest da 5: falla
+
+  lambdas:
+    # Construye el zip de cada Lambda con requirements.lock y lo ejecuta fuera del repo, con el Python del runtime
+    # y nada más instalado: comprueba que no le falta nada, tampoco lo que el handler importa al configurarse.
+    needs: baterias
+    if: ${{ needs.baterias.outputs.lambdas != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        lambda: ${{ fromJson(needs.baterias.outputs.lambdas) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"  # la del runtime python3.12
+      - name: Construir el zip
+        run: tools/ci/package_lambda.sh "${{ matrix.lambda }}"
+      - name: Ejecutarlo como lo hace Lambda
+        run: |
+          mkdir "$RUNNER_TEMP/task"
+          python -m zipfile -e "build/lambdas/${{ matrix.lambda }}.zip" "$RUNNER_TEMP/task"
+          python -I tools/ci/smoke_lambda.py "${{ matrix.lambda }}" "$RUNNER_TEMP/task"
 
   contratos:
     runs-on: ubuntu-latest
@@ -73,7 +107,8 @@ jobs:
       - name: Dependencias
         run: |
           python -m pip install --upgrade pip
-          pip install --no-deps -r services/identity/requirements.lock -r services/profiles/requirements.lock \
+          pip install --no-deps --require-hashes -r services/identity/requirements.lock \
+            -r services/profiles/requirements.lock \
             -r services/reservations/requirements.lock
           pip install --no-deps -e shared
       - name: Contratos OpenAPI al día

@@ -1,6 +1,6 @@
-# Infraestructura de Identidad, Perfiles y Reservas (para B)
+# Infraestructura de Identidad, Perfiles, Reservas y L1 (para B)
 
-Lo que necesitan `services/identity`, `services/profiles` y `services/reservations` para desplegarse en AWS. El código ya funciona con `BACKEND=aws`, probado contra `moto`. Falta el Terraform y el workflow de despliegue, que son de B. `<p>` es `RESOURCE_PREFIX` (p. ej. `um-texe-`).
+Lo que necesitan `services/identity`, `services/profiles`, `services/reservations` y la Lambda `lambdas/reservation_expiration` para desplegarse en AWS. El código ya funciona con `BACKEND=aws`, probado contra `moto`. Falta el Terraform y el workflow de despliegue, que son de B. `<p>` es `RESOURCE_PREFIX` (p. ej. `um-texe-`).
 
 Si algo de aquí no encaja con cómo está montado el resto, se cambia: avisad a A.
 
@@ -129,17 +129,40 @@ En AWS Academy se usa `LabRole`, que ya los tiene. Fuera de Academy, el rol de l
 - **Parada:** el servicio termina en menos de 30 s: hasta 20 para cerrar las conexiones y hasta 8 para parar el consumidor. Basta con el `stopTimeout` por defecto (30 s); no hay que bajarlo.
 - **Balanceador:** `idle_timeout` de 60 s (el de AWS por defecto). El servicio mantiene las conexiones 75 s, más que el balanceador, a propósito.
 - **Red:** Reservas tiene que poder llamar a Disponibilidad (`AVAILABILITY_URL`), y L1 a `POST /reservations/expire-due`. Ese endpoint no necesita token de usuario, pero sí el de servicio de L1: puede ir por el mismo balanceador.
+- **Copias:** se pueden lanzar varias de cada servicio. El estado está en DynamoDB, y la cola reparte los eventos entre ellas.
 
 ## Lambda L1 (`reservation-expiration`)
 
-Lo que necesita para llamar a Reservas:
-- **Programación:** EventBridge, cada minuto (`rate(1 minute)`).
-- **Llamada:** `POST <URL de Reservas>/reservations/expire-due`, sin cuerpo, con la cabecera `X-Service-Token`. Responde `{"expired": n}`; caduca como mucho 500 por llamada y el resto en la siguiente.
-- **Token:** lo firma `ServiceTokenSigner` de `shared/urbanmove_shared/service_token.py`, con `EXPIRATION_TOKEN_KEY` y el emisor `urbanmove-reservation-expiration`. Dura 60 s: se firma uno por llamada.
-- **Variables:** `EXPIRATION_TOKEN_KEY` (del mismo parámetro SSM que Reservas) y la URL de Reservas.
-- **Timeout:** 30 s bastan. Si una llamada falla, no hay que reintentarla: la siguiente, un minuto después, recoge lo pendiente.
-- **Copias:** se pueden lanzar varias de cada servicio. El estado está en DynamoDB, y la cola reparte los eventos entre ellas.
+Código en `lambdas/reservation_expiration/` (ver su README). Cada minuto pide a Reservas que caduque las reservas vencidas; quien caduca y emite `ReservationExpired` es Reservas.
+
+- **Zip:** `tools/ci/package_lambda.sh reservation_expiration` genera `build/lambdas/reservation_expiration.zip` (unos 650 KB), con el handler, los `.py` de `shared` y las dependencias del lock, comprobando sus hashes. Necesita red. Con el mismo árbol de trabajo y la misma versión de Python sale el mismo zip. El job `lambdas` de la CI lo construye y lo ejecuta con Python 3.12.
+  - En Terraform: construirlo antes del `plan` y pasarlo con `filename` y `source_code_hash = filebase64sha256(...)`, para que la función se actualice solo cuando cambia el zip.
+- **Función:** nombre `<p>reservation-expiration`, runtime `python3.12`, arquitectura `x86_64`, handler `handler.lambda_handler`, 128 MB, **timeout de 30 s**. Rol: `LabRole`. **Sin VPC**, como el resto de Lambdas (plan §1).
+  - La llamada a Reservas dura como mucho 27 s: 3 s para conectar, 12 s esperando la respuesta y un plazo total de 15 s para leerla (ver `TIMEOUTS` en `handler.py`). Así el fallo lo da la llamada, con su motivo, y no AWS cortando la ejecución.
+  - Log group `/aws/lambda/<p>reservation-expiration`, con la retención que uséis en el resto. Ahí llegan los logs y la métrica.
+- **Programación:** regla de EventBridge `rate(1 minute)` con destino la función, y `aws_lambda_permission` con principal `events.amazonaws.com` y `source_arn` la regla, o la regla no puede invocarla.
+- **Reintentos, obligatorio:** `aws_lambda_function_event_invoke_config` con **`maximum_retry_attempts = 0`** y `maximum_event_age_in_seconds = 60`. EventBridge invoca la Lambda de forma asíncrona, y cuando la función falla quien reintenta es Lambda (2 veces por defecto), no EventBridge: el `retry_policy` del destino de la regla solo cubre los fallos de entrega, y es opcional. Sin reintentos, la siguiente ejecución, un minuto después, recoge lo pendiente; Reservas no caduca nada dos veces.
+- **Variables:**
+
+  | Variable | Valor |
+  | :--- | :--- |
+  | `BACKEND` | `aws`. Obligatoria: sin ella la Lambda no arranca |
+  | `ENVIRONMENT` | Obligatoria con `aws`: es la dimensión `environment` de la métrica (p. ej. `dev`) |
+  | `RESERVATIONS_URL` | La URL del balanceador, `http(s)://<dns del ALB>`, **sin ruta ni parámetros** (se rechaza). La Lambda añade `/reservations/expire-due` |
+  | `EXPIRATION_TOKEN_KEY` | Del mismo parámetro SSM que Reservas. Se rechaza si es corta o la de `.env.example` |
+  | `LOG_LEVEL` | Opcional, como en las tareas |
+
+  **No definir** `SERVICE_NAME` ni `METRICS_NAMESPACE`: cambiarían la dimensión `service` y el namespace que usan las alarmas de abajo.
+- **Red:** sin VPC, la Lambda no tiene IP fija, así que el balanceador tiene que ser *internet-facing* y aceptar tráfico de cualquier IP en su puerto, y su regla tiene que llevar `/reservations/expire-due` (o `/reservations*`) a Reservas.
+- **Llamada:** `POST /reservations/expire-due`, sin cuerpo, con la cabecera `X-Service-Token`: un token de 60 s firmado con `EXPIRATION_TOKEN_KEY` y el emisor `ISSUER_RESERVATION_EXPIRATION` de `shared/urbanmove_shared/service_token.py`, uno por llamada. Con `X-Correlation-ID` igual al id de la ejecución (`aws_request_id`), que también sale en sus logs. Responde `{"expired": n}`; Reservas caduca como mucho 500 por llamada y se para a los 10 s, el resto en la siguiente.
+- **Alarmas:**
+  - Sobre `Errors` de la función (p. ej. 5 minutos seguidos con fallos): Reservas no responde, o la clave no coincide.
+  - Sobre la **falta** de `ReservationsExpired` (namespace `UrbanMove`, dimensiones `service=reservation-expiration` y `environment`), con `treat_missing_data = "breaching"`. Se emite en cada ejecución correcta, también con 0: si deja de llegar, L1 no se está ejecutando (regla desactivada, permiso que falta...), y eso `Errors` no lo ve.
+- **Ejecuciones a la vez:** no hace falta limitarlas (*reserved concurrency*). Si una tarda y se solapa con la siguiente, no pasa nada: Reservas vuelve a leer cada reserva antes de caducarla. Y en AWS Academy el margen de ejecuciones simultáneas de la cuenta es pequeño como para reservar parte.
+- **Sin DLQ ni concurrencia reservada**, aunque el plan (§6) las pide para todas las Lambdas: L1 no procesa mensajes que se puedan perder, solo avisa, y lo que no haga una ejecución lo hace la siguiente. Pendiente de confirmar con el equipo.
+- **La clave:** aleatoria (`python -c "import secrets; print(secrets.token_urlsafe(48))"`), nunca una frase: con un token capturado se puede intentar adivinar offline. Para cambiarla, actualizar el parámetro SSM, aplicar Terraform (la Lambda la toma enseguida) y reiniciar las tareas de Reservas (`force_new_deployment`). Mientras tanto L1 recibe 401 y cuenta en `Errors`; en cuanto coinciden, la siguiente ejecución recoge lo pendiente.
+- **Sin HTTPS, el token viaja en claro.** Con AWS Academy no suele haber dominio ni certificado. Quien lo capture puede reutilizarlo durante 60 s, y solo para pedir que se caduquen reservas que ya vencieron, que es lo que haría L1 de todos modos (como mucho, muchas llamadas seguidas: lecturas de DynamoDB). Si el balanceador tiene HTTPS, usar `https://` en `RESERVATIONS_URL`.
 
 ## CI
 
-`.github/workflows/ci.yml` pasa los tests (un job por batería, cada uno con su propio entorno), comprueba los contratos de `contracts/openapi/` y construye las imágenes de Identidad, Perfiles y Reservas para comprobar que la app arranca dentro. No toca AWS ni secretos, y no hace falta configurar nada para que funcione. El workflow de despliegue puede ser otro archivo y reutilizar el `docker build` del job `imagenes`.
+`.github/workflows/ci.yml` pasa los tests (un job por batería, cada uno con su propio entorno), comprueba los contratos de `contracts/openapi/`, construye las imágenes de Identidad, Perfiles y Reservas para comprobar que la app arranca dentro, y construye el zip de cada Lambda que tenga `requirements.lock` (hoy L1) para ejecutarlo con Python 3.12. No toca AWS ni secretos, y no hace falta configurar nada para que funcione. El workflow de despliegue puede ser otro archivo y reutilizar el `docker build` del job `imagenes` y `tools/ci/package_lambda.sh` del job `lambdas`.

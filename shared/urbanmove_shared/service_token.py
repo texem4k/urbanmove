@@ -3,8 +3,8 @@
 Cada pareja de servicios usa su propia clave y su propio `issuer`: quien tiene la clave de una pareja
 no puede fabricar tokens para otra. Se firma uno por llamada y vive como mucho 60 s.
 
-Hoy lo usan Reservas y L1 (`EXPIRATION_TOKEN_KEY`). Perfiles e Identidad tienen su propia copia de
-esta lógica, anterior a este módulo.
+Hoy lo usan Reservas y L1 (`EXPIRATION_TOKEN_KEY`, `ISSUER_RESERVATION_EXPIRATION`). Perfiles e Identidad
+tienen su propia copia de esta lógica, anterior a este módulo.
 """
 from __future__ import annotations
 
@@ -19,6 +19,9 @@ TYPE = "service"
 LONGITUD_MINIMA_CLAVE = 32  # bytes
 VIDA = timedelta(seconds=60)
 DESFASE_RELOJES = timedelta(seconds=5)  # quien firma y quien verifica corren en máquinas distintas
+
+# Emisores de cada pareja: quien firma y quien verifica tienen que usar el mismo.
+ISSUER_RESERVATION_EXPIRATION = "urbanmove-reservation-expiration"  # L1 -> Reservas
 
 
 class InvalidServiceToken(Exception):
