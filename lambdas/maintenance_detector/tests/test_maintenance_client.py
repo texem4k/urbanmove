@@ -124,6 +124,10 @@ def test_si_no_contesta_no_espera_para_siempre():
             cliente(f"http://127.0.0.1:{mudo.getsockname()[1]}", timeout=0.2).open_order(AVISO)
 
 
-def test_solo_admite_http():
-    with pytest.raises(ValueError):
-        cliente("file:///etc")
+@pytest.mark.parametrize("url", ["file:///etc", "maintenance:8000", "http://", "http://h/api", "http://h?x=1", "http://h/#x",
+                                 "http://h:abc", "http://h:99999", "http://h:0", "http://u:secreto@h",
+                                 "http://u:secreto/x@h", "http://u:secreto\u2100@h"])
+def test_url_no_valida(url):
+    with pytest.raises(ValueError) as error:
+        cliente(url)
+    assert "secreto" not in str(error.value) and error.value.__context__ is None

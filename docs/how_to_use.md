@@ -65,15 +65,35 @@ Lee avisos de SQS y pide la orden a Mantenimiento con `POST /maintenance/orders`
 - **Fallos:** solo vuelven a la cola los mensajes que fallan; los que no se pueden arreglar acaban en la DLQ. Si Mantenimiento no responde, vuelve todo lo pendiente del lote.
 - **Métricas:** `MaintenanceOrderOpened`, `MaintenanceNoticeRecorded`, `MissingVehicleReported`, `MaintenanceDetectionFailed`. `MaintenanceNoticeRecorded` cuenta los avisos que quedan pendientes en una orden ya abierta. Los repetidos no cuentan en ninguna: solo se ven en el log.
 
-#### Pendiente
-Falta `handler.py`, que conecta la configuración y el token. L2 se identificará con un token de servicio (`urbanmove_shared/service_token.py`, de la rama de Reservas), firmado con una clave que solo tendrán ella y Mantenimiento.
+#### Configuración
+
+| Variable | Obligatoria | Valor |
+| :--- | :--- | :--- |
+| `BACKEND` | Sí | `aws` en la Lambda |
+| `ENVIRONMENT` | Con `aws` | Es una dimensión de las métricas (p. ej. `dev`) |
+| `RESOURCE_PREFIX` | No, pero hace falta en AWS | El de la cuenta, p. ej. `um-texe-`: de él sale el nombre de la tabla |
+| `MAINTENANCE_URL` | Sí | `http(s)://host[:puerto]` de Mantenimiento, **sin ruta**: L2 añade `/maintenance/orders` |
+| `DETECTOR_TOKEN_KEY` | Sí | La misma que Mantenimiento y distinta de cualquier otra clave. Al menos 32 bytes; en AWS se rechaza la de `.env.example` |
+
+No definir `SERVICE_NAME`: cambiaría la dimensión `service` de las métricas.
+
+**Token:** L2 se identifica con la cabecera `X-Service-Token`, un token de 60 s que firma en cada llamada (`ServiceTokenSigner`, emisor `ISSUER_MAINTENANCE_DETECTOR`). Solo vale para `POST /maintenance/orders`. Si las claves no coinciden, Mantenimiento responde 401 y los avisos vuelven a la cola.
 
 #### Datos para el Terraform
-- Cola SQS suscrita al tópico `domain`, con un filtro para esos tres eventos, y su DLQ.
-- `maxReceiveCount = 5` en la cola. Si Mantenimiento está caído más de unos 20 minutos (5 × 240 s), los avisos acaban en la DLQ y hay que reprocesarlos.
-- Event source mapping con `ReportBatchItemFailures` y lotes de 5 mensajes.
-- Timeout de la Lambda de 40 s y visibility timeout de la cola de 240 s: cada aviso hace una llamada con un límite de 3 s. El alquiler de `process_once` será de 60 s, entre los dos.
-- Tabla de eventos procesados: `PK`/`SK` de tipo texto y TTL sobre `ttl`. Sin Streams.
+`<p>` es `RESOURCE_PREFIX`.
+- **Función:** `<p>maintenance-detector`, runtime `python3.12`, handler `handler.lambda_handler`, timeout de 40 s. Además de la biblioteca estándar y `boto3`, el zip lleva `PyJWT`.
+- **Cola:** `<p>maintenance-detector`, suscrita al tópico `domain` con un filtro para esos tres eventos, y su DLQ `<p>maintenance-detector-dlq`. Visibility timeout de 240 s.
+- **Reintentos:** `maxReceiveCount = 5`. Si Mantenimiento está caído más de unos 20 minutos (5 × 240 s), los avisos acaban en la DLQ y hay que reprocesarlos.
+- **Event source mapping:** con `ReportBatchItemFailures` y lotes de 5 mensajes. Cada aviso hace una llamada con un límite de 3 s. El alquiler de `process_once` es de 60 s, entre los 40 s de la Lambda y los 240 s de la cola.
+- **Tabla de eventos procesados:** `<p>maintenance-detector`, con `PK`/`SK` de tipo texto y TTL sobre `ttl`. Sin Streams.
+- **Clave:** `DETECTOR_TOKEN_KEY` en un parámetro `SecureString` de SSM. Llega como variable de entorno a L2 y a Mantenimiento, y a nadie más. Hay que cambiarla en los dos a la vez.
+- **Permisos:** leer y borrar mensajes de la cola, y `dynamodb:GetItem`, `PutItem`, `UpdateItem` y `DeleteItem` sobre la tabla. En Academy los da `LabRole`.
+- **Ejecuciones a la vez (propuesta, por acordar):** el plan (§6) pide concurrencia reservada en todas las Lambdas. Para L2 se propone `maximum_concurrency = 2` (el mínimo) en el `scaling_config` del event source mapping. Protege igual a Mantenimiento, no quita capacidad al resto de la cuenta y no gasta intentos: con una reserva baja, los mensajes que no caben pueden acabar en la DLQ sin haberse procesado.
+- **Alarmas:**
+  - **DLQ con mensajes:** `ApproximateNumberOfMessagesVisible` de `<p>maintenance-detector-dlq`, 1 o más. Es la más importante: son avisos sin orden, que hay que reprocesar a mano.
+  - **Cola atascada:** `ApproximateAgeOfOldestMessage` de `<p>maintenance-detector`, más de 300 s. Salta tras el primer intento fallido, mucho antes de que los avisos lleguen a la DLQ (unos 20 minutos). No subirla de 480 s: SQS deja de contar en esta métrica los mensajes recibidos tres veces, y con reintentos cada 240 s no saltaría.
+  - **Errores de la función:** `Errors`, 1 o más. Solo cuenta si falla la ejecución entera, p. ej. por mala configuración o por pasarse de tiempo. Los avisos que L2 devuelve a la cola no cuentan ahí, sino en la métrica `MaintenanceDetectionFailed`.
+- **HTTPS:** L2 va sin VPC (plan §1), así que llama a Mantenimiento por el balanceador público. Sin HTTPS el token viaja en claro: durante 60 s, quien lo capture puede pedir órdenes y, al pedirlas para un vehículo que ya tiene una abierta, ver los datos de esa orden. No puede retirar vehículos, pero un aviso falso en una orden abierta alarga el mantenimiento: al completarla empieza otra tarea. Si hay certificado, usar `https://` en `MAINTENANCE_URL`.
 
 ### Autenticación y middleware de los servicios
 Cada servicio valida el token de Identidad en local con las piezas de `shared`; no hay que copiarlas. Requieren `pip install -e "shared[web]"`.

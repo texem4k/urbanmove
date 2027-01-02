@@ -6,6 +6,7 @@ from collections.abc import Callable
 from http.client import HTTPException, HTTPResponse
 from typing import Any
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from detector import AlreadyRequested, Aviso, MaintenanceUnavailable
@@ -29,9 +30,16 @@ class HttpMaintenance:
     def __init__(self, base_url: str, auth_headers: Callable[[], dict[str, str]],
                  timeout: float = TIMEOUT_SEGUNDOS) -> None:
         """`auth_headers` se llama en cada petición: el token de servicio dura muy poco."""
-        if not base_url.startswith(("http://", "https://")):
-            raise ValueError("la URL de Mantenimiento debe empezar por http:// o https://")
-        self._url = base_url.rstrip("/") + "/maintenance/orders"
+        try:
+            url = urlsplit(base_url)
+            # Sin ruta ni parámetros: se les añadiría la de Mantenimiento y la llamada acabaría en un 404.
+            valida = (url.scheme in ("http", "https") and url.hostname and url.port != 0 and url.username is None
+                      and url.path in ("", "/") and not url.query and not url.fragment)
+        except ValueError:  # su mensaje repite parte de la URL, que podría llevar una contraseña
+            valida = False
+        if not valida:
+            raise ValueError("la URL de Mantenimiento debe ser http(s)://host[:puerto], sin usuario ni ruta")
+        self._url = f"{url.scheme}://{url.netloc}/maintenance/orders"
         self._auth_headers = auth_headers
         self._timeout = timeout
         self._opener = build_opener(_SinRedirecciones)
